@@ -89,6 +89,21 @@ function verdictBadge(v) {
   return el('span', { class: `badge ${cls}` }, v);
 }
 
+// Phone System (MCOEV) seats from license readiness. Resource accounts don't need Phone System, so having
+// none is only a problem when the configuration says new Phone System users are expected.
+function phoneSystemBadge(lic) {
+  if (!lic) return el('span', { class: 'badge' }, 'Not assessed');
+  if (lic.SkuScan !== 'Complete') return el('span', { class: 'badge warn', title: lic.SkuScan }, 'Not verified');
+  if (lic.PhoneSkuPurchasedSeats > 0) {
+    const short = lic.IndicativeAdditionalPhoneSeats > 0;
+    return el('span', { class: `badge ${short ? 'bad' : 'ok'}`, title: `${lic.PhoneSkuUnassignedSeats} of ${lic.PhoneSkuPurchasedSeats} seats free; ${lic.AdditionalPhoneUsers} new Phone System users planned` },
+      short ? `${lic.IndicativeAdditionalPhoneSeats} more needed` : `${lic.PhoneSkuUnassignedSeats} available`);
+  }
+  return lic.AdditionalPhoneUsers > 0
+    ? el('span', { class: 'badge bad' }, 'Missing')
+    : el('span', { class: 'badge', title: 'No Phone System seats, and no new Phone System users planned' }, 'None');
+}
+
 function table(columns, rows, { rowHref, empty = 'No rows.' } = {}) {
   if (!rows || !rows.length) return el('div', { class: 'empty card' }, empty);
   return el('div', { class: 'table-wrap' },
@@ -320,7 +335,8 @@ async function viewRun(id) {
       kpi('Unknown source', s.Unknown, s.Unknown ? 'bad' : ''),
       kpi('Assessment blockers', s.Blockers, s.Blockers ? 'bad' : 'ok'),
       kpi('Plan rows ready', waves.length ? `${ready}/${waves.length}` : '–', waves.length && ready === waves.length ? 'ok' : ''),
-      kpi('RA licenses free', d.license ? d.license.Available : '–', d.license && !d.license.SkuPresent ? 'bad' : '')));
+      kpi('RA licenses free', d.license ? d.license.Available : '–', d.license && !d.license.SkuPresent ? 'bad' : ''),
+      kpi('Phone System seats free', lic ? lic.PhoneSkuUnassignedSeats : '–', lic && lic.IndicativeAdditionalPhoneSeats > 0 ? 'bad' : '')));
 
     nodes.push(el('div', { class: 'grid two' },
       el('div', { class: 'card' }, el('h2', {}, 'Global gates'),
@@ -330,6 +346,7 @@ async function viewRun(id) {
           el('li', {}, 'D365 topology', el('span', { class: `badge ${gates.D365TopologyStatus === 'Complete' ? 'ok' : gates.D365TopologyStatus === 'NotApplicable' ? '' : 'bad'}` }, gates.D365TopologyStatus || 'n/a')),
           el('li', {}, 'Required SBC domains verified', okBadge(gates.DomainReadiness, 'Verified', 'Not verified')),
           el('li', {}, 'Teams Phone Resource Account SKU', d.license ? okBadge(d.license.SkuPresent, `${d.license.Available} available`, 'Missing') : okBadge(null)),
+          el('li', {}, 'Teams Phone (Phone System) SKU', phoneSystemBadge(lic)),
           el('li', {}, 'License readiness', lic ? verdictBadge(lic.OverallVerdict) : el('span', { class: 'badge' }, 'Not assessed')))),
       el('div', { class: 'card' }, el('h2', {}, 'Before approval'),
         status === 'Running'
