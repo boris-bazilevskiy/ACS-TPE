@@ -6,7 +6,7 @@ Use `tpe-provisioning-input.schema.json` as the contract between assessment, cus
 
 - `changeApproval`: binds execution to an approved plan and change record.
 - `application`: identifies the customer/CCaaS Call Automation application ID.
-- `acs`: identifies the ACS endpoint and immutable ID and declares the Teams Extension access-assignment behavior.
+- `acs`: identifies the ACS endpoint and immutable ID (a GUID), optionally the Azure ARM resource ID (`azureResourceId`, needed for Event Grid), and declares the Teams Extension access-assignment behavior.
 - `resourceAccounts`: contains one or more explicit Resource Account, license, phone assignment, and optional D365 binding records.
 - `eventGrid`: declares whether to validate, create, or update incoming-call delivery.
 

@@ -7,11 +7,12 @@
     "ReadOnly": true
   },
   "ACS": {
-    "ConnectionString": "endpoint=https://contoso-acs.communication.azure.com/;accesskey=REPLACE_ME",
-    "ImmutableResourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-acs-prod/providers/Microsoft.Communication/communicationServices/contoso-acs",
-    "SubscriptionId": "22222222-2222-2222-2222-222222222222",
-    "PhoneNumbersApiVersion": "2025-06-01",
-    "SipRoutingApiVersion": "2023-04-01-preview"
+  "ConnectionString": "endpoint=https://contoso-acs.communication.azure.com/;accesskey=REPLACE_ME",
+  "ImmutableResourceId": "44444444-4444-4444-8444-444444444444",
+  "AzureResourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-acs-prod/providers/Microsoft.Communication/communicationServices/contoso-acs",
+  "SubscriptionId": "22222222-2222-2222-2222-222222222222",
+  "PhoneNumbersApiVersion": "2025-06-01",
+  "SipRoutingApiVersion": "2023-04-01-preview"
   },
   "D365": {
     "Enabled": true,

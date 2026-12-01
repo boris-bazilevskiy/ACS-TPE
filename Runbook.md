@@ -29,6 +29,15 @@ Use this runbook to operate a controlled migration. Assessment is **read-only**;
 
 **Stop:** Wrong tenant, unexpected write scope or unapproved permissions.
 
+### ACS resource identifiers
+
+The toolkit uses two different identifiers. They are not interchangeable.
+
+| Identifier | Format | Used for |
+|---|---|---|
+| `acs.immutableResourceId` (provisioning input) | Immutable GUID of the ACS resource | Teams Phone Extensibility association (also `resourceAccounts[].acsImmutableResourceId`) and migration records |
+| `acs.azureResourceId` (provisioning input) | Full Azure Resource Manager resource path | Azure management operations, including Event Grid |
+
 ## Gate 1. Assess
 
 From the toolkit root, **choose one**:
@@ -59,7 +68,8 @@ Get-AzContext
 |---|---|
 | `Teams-Readiness-Status.csv` | Collection succeeded; inspect Resource Accounts, assignments, license capacity, emergency locations, gateways, routes and policies |
 | `D365-Topology-Status.csv` | Collection succeeded in D365 mode; `NotApplicable` in ACS-only mode |
-| `Number-Reconciliation.csv` | Each number has one supported source classification and intended target; investigate `Unknown`, `Blocked` and conflicts |
+| `Number-Reconciliation.csv` | Each number has one supported source classification and intended target; investigate `Unknown` source models, any `BlockingIssue` and conflicts |
+| `Customer-Domain-Steps.md` | Send to the domain/DNS owner; lists the Microsoft 365 domain verification steps for each unverified required domain |
 | `Domain-And-FQDN-Readiness.csv` | Verify exact Microsoft 365 domains, SBC FQDN, DNS/certificates, gateways and collisions for Direct Routing |
 | `DirectOffer-Porting-Package.csv` | Complete number-move preparation; submit and track migration separately; never release ACS number early |
 | `Migration-Plan.csv` / `.json` | Confirm wave, target Resource Account, PSTN type, blockers, owner, validation and rollback checkpoint |

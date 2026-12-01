@@ -2,9 +2,23 @@
 
 **Customer README | Toolkit v9-aligned**
 
-Start here to assess ACS telephony, review migration readiness and optionally provision approved Teams Phone Extensibility (TPE) configuration. For execution checklists, validation, troubleshooting and rollback, see [RUNBOOK.md](RUNBOOK.md).
+Start here to assess ACS telephony, review migration readiness and optionally provision approved Teams Phone Extensibility (TPE) configuration. For execution checklists, validation, troubleshooting and rollback, see [Runbook.md](Runbook.md).
 
 > **Safety:** Assessment is read-only. Provisioning can change Teams and Event Grid. A `Ready` assessment does not authorize a change.
+
+## Toolkit layout
+
+| Path | Purpose |
+|---|---|
+| `Invoke-MigrationAssessment.ps1` | Read-only assessment and migration-plan generation (`-Mode Assess` or `Plan`) |
+| `Test-TpeProvisioningInput.ps1` | Validates a provisioning input file against the schema |
+| `Invoke-TeamsTpeProvisioning.ps1` | Previews or applies approved Teams Phone Extensibility provisioning |
+| `src/` | PowerShell modules used by the assessment: `MigrationToolkit`, `D365Topology`, `TeamsReadiness`, `MigrationPlan` |
+| `config/` | Assessment config samples; also holds your `config.json` and `tpe-provisioning-input.json` |
+| `templates/` | Provisioning input samples plus plan, porting, approval and customer-action templates |
+| `schema/` | JSON Schema for the provisioning input; see [schema/README.md](schema/README.md) and [schema/AUTHORITY.md](schema/AUTHORITY.md) |
+| `output/` | Timestamped assessment evidence (`output/<timestamp>/`) |
+| `tests/` | Offline test for ACS-to-Teams-only reconciliation |
 
 ## 1. Choose a scenario
 
@@ -78,6 +92,7 @@ Review the newest `output/<timestamp>/` folder:
 | `D365-Topology-Status.csv` | D365 collection health, or NotApplicable in ACS-only mode |
 | `Migration-Plan.csv` and `Migration-Plan.json` | Proposed waves and blockers; confirm `ExecutionAllowed = false` |
 | `DirectOffer-Porting-Package.csv` | Number-move **preparation only**, not a submitted request |
+| `Customer-Domain-Steps.md` | Microsoft 365 domain verification steps to send to the domain/DNS owner |
 
 Resolve failed datasets, unknown numbers, domain/SBC conflicts and assignment blockers before approval. **Stop here if you only need a plan.**
 
@@ -125,6 +140,6 @@ Outputs are written **next to the input**, normally `config/`:
 
 Separately verify Teams Resource Account and number assignment, license, ACS Teams Extension access assignment, Event Grid IncomingCall delivery, application call handling and applicable PSTN/emergency tests. For D365, complete its binding through a separate approved workflow **after** Teams and application validation. Do not release ACS Direct Offer numbers prematurely. Preserve rollback and sanitized change evidence.
 
-**Next:** Follow [RUNBOOK.md](RUNBOOK.md) for gates, stop conditions, troubleshooting, sign-off and rollback.
+**Next:** Follow [Runbook.md](Runbook.md) for gates, stop conditions, troubleshooting, sign-off and rollback.
 
 **Provenance:** Consolidated from the four supplied v7 customer documents and aligned with the available v9 toolkit source and administrator guide. The scripts were not run against a customer tenant during this documentation review. Verify your delivered package's templates and schema before production use.
