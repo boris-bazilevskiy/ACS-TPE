@@ -64,7 +64,7 @@ Start-PodeServer -Threads 4 -ScriptBlock {
     Set-PodeState -Name Token -Value $token | Out-Null
     Set-PodeState -Name Port -Value $Port | Out-Null
 
-    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'AssessmentRunner') {
+    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner') {
         Import-PodeModule -Path (Join-Path $root "src/$m.psm1")
     }
     Import-PodeModule -Path (Join-Path $root 'web/WebUI.psm1')

@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ConfigPath,
-    [Parameter(Mandatory)][ValidateSet('Assess', 'Plan')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Assess', 'Plan', 'Licensing')][string]$Mode,
     [Parameter(Mandatory)][string]$OutputPath,
     [string]$ConfigName
 )

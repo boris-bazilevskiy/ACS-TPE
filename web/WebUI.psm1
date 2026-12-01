@@ -35,6 +35,8 @@ function Get-JsonValue($Object, [string]$Name) {
 
 function Read-CsvFile([string]$Path) {
     if (!(Test-Path $Path)) { return $null }
+    # License exports write the text "No matching rows" instead of an empty CSV (as the original script did).
+    if (((Get-Content $Path -TotalCount 1) -replace '^﻿', '').Trim() -eq 'No matching rows') { return , @() }
     , @(Import-Csv $Path)
 }
 
@@ -93,7 +95,9 @@ function Get-ConfigList {
                 tenantId = Get-JsonValue $c 'TenantId'
                 customer = Get-JsonValue (Get-JsonValue $c 'Assessment') 'CustomerName'
                 modified = $_.LastWriteTimeUtc.ToString('o')
-                problems = @(Test-AssessmentConfigSafety $c)
+                problems = @(Test-AssessmentConfigSafety $c -Mode Plan)
+                # Licensing-only runs need no ACS details, so they can be ready earlier.
+                licensingProblems = @(Test-AssessmentConfigSafety $c -Mode Licensing)
             }
         })
     [ordered]@{ templates = $templates; configs = $configs }
@@ -104,7 +108,7 @@ function Get-ConfigDetail {
     $path = Get-ToolkitPath $Root config $Name
     if (!(Test-Path $path)) { return $null }
     $c = Read-JsonFile $path
-    [ordered]@{ name = $Name; config = (Hide-ConfigSecret $c); problems = @(Test-AssessmentConfigSafety $c) }
+    [ordered]@{ name = $Name; config = (Hide-ConfigSecret $c); problems = @(Test-AssessmentConfigSafety $c -Mode Plan); licensingProblems = @(Test-AssessmentConfigSafety $c -Mode Licensing) }
 }
 
 function New-ConfigFromTemplate {
@@ -177,6 +181,7 @@ function Get-RunList {
     $dir = Get-ToolkitPath $Root output
     @(Get-ChildItem $dir -Directory | Where-Object Name -Match $script:NamePattern | Sort-Object CreationTimeUtc -Descending | ForEach-Object {
             $sum = Read-JsonFile (Join-Path $_.FullName 'Assessment-Summary.json')
+            $rep = Read-JsonFile (Join-Path $_.FullName 'Readiness-Report.json')
             $st = Get-RunStatus $_.FullName
             [ordered]@{
                 id        = $_.Name
@@ -184,7 +189,8 @@ function Get-RunList {
                 demo      = [bool]($st.Contains('Demo') -and $st.Demo)
                 config    = if ($st.Contains('ConfigName')) { $st.ConfigName } else { $null }
                 started   = if ($st.Contains('StartedAtUtc')) { $st.StartedAtUtc } else { $_.CreationTimeUtc.ToString('o') }
-                scenario  = Get-JsonValue $sum 'AssessmentScenario'
+                scenario  = if ($sum) { Get-JsonValue $sum 'AssessmentScenario' } else { Get-JsonValue $rep 'Scenario' }
+                verdict   = Get-JsonValue $rep 'OverallVerdict'
                 numbers   = if ($sum) { [int](Get-JsonValue $sum 'DirectOffer') + [int](Get-JsonValue $sum 'DirectRouting') + [int](Get-JsonValue $sum 'Unknown') } else { $null }
                 blockers  = Get-JsonValue $sum 'Blockers'
             }
@@ -209,6 +215,11 @@ function Get-RunDetail {
         d365Status     = Read-CsvFile (Join-Path $p 'D365-Topology-Status.csv')
         license        = Read-JsonFile (Join-Path $p 'Teams-RA-License-Capacity.json')
         porting        = Read-CsvFile (Join-Path $p 'DirectOffer-Porting-Package.csv')
+        licensing      = Read-JsonFile (Join-Path $p 'License-Readiness-Summary.json')
+        licenseFindings = Read-CsvFile (Join-Path $p 'License-Readiness-Findings.csv')
+        skuInventory   = Read-CsvFile (Join-Path $p 'License-SKU-Inventory.csv')
+        report         = Read-JsonFile (Join-Path $p 'Readiness-Report.json')
+        reportMarkdown = if (Test-Path (Join-Path $p 'Readiness-Report.md')) { Get-Content (Join-Path $p 'Readiness-Report.md') -Raw } else { $null }
         domainSteps    = if (Test-Path $steps) { Get-Content $steps -Raw } else { $null }
         safety         = [ordered]@{
             readOnlyMarker         = if ($summary) { (Get-JsonValue $summary 'ReadOnly') -eq $true } else { $null }
@@ -249,12 +260,12 @@ function Get-RunLog {
 function Start-AssessmentRun {
     # Starts the assessment in a separate pwsh process so sign-in prompts, long calls and failures never
     # block the web server. Output goes to output/<run>/run.log.
-    param([string]$Root, [string]$ConfigName, [ValidateSet('Assess', 'Plan')][string]$Mode)
+    param([string]$Root, [string]$ConfigName, [ValidateSet('Assess', 'Plan', 'Licensing')][string]$Mode)
     $cfgPath = Get-ToolkitPath $Root config $ConfigName
     if (!(Test-Path $cfgPath)) { throw [ArgumentException]::new("Config not found: $ConfigName") }
     $cfg = Read-JsonFile $cfgPath
-    $problems = @(Test-AssessmentConfigSafety $cfg)
-    if ($problems.Count) { throw [ArgumentException]::new('Config is not ready: ' + ($problems -join ' ')) }
+    $problems = @(Test-AssessmentConfigSafety $cfg -Mode $Mode)
+    if ($problems.Count) { throw [ArgumentException]::new("Config is not ready for a $Mode run: " + ($problems -join ' ')) }
     # The web server handles requests on several threads. The check for a running assessment and the
     # reservation of the new run must happen as one step, so they run under a process-wide named mutex.
     $lock = [Threading.Mutex]::new($false, 'ACS-TPE-WebUI-StartRun')

@@ -139,6 +139,8 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .field.wide { grid-column: 1 / -1; }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .check input { width: auto; }
+.field label.check { font-size: inherit; font-weight: 500; margin-bottom: 0; }
+fieldset > .check, fieldset > .field { margin: 10px 0; }
 fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px 16px; margin: 0 0 16px; background: var(--surface); }
 legend { font-weight: 600; padding: 0 6px; }
 .locked { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -146,6 +148,12 @@ legend { font-weight: 600; padding: 0 6px; }
 .gates { list-style: none; margin: 0; padding: 0; }
 .gates li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .gates li:last-child { border-bottom: none; }
+.gates li > :last-child { flex-shrink: 0; align-self: flex-start; }
+.readiness-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.readiness-head h2 { margin: 0; }
+.card.readiness { margin-bottom: 16px; }
+.section-title { margin: 20px 0 8px; }
+.md ul { margin: 0 0 8px; padding-left: 20px; }
 
 .callout { border-radius: var(--radius); padding: 12px 14px; margin-bottom: 16px; border: 1px solid transparent; }
 .callout.bad { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }

@@ -10,15 +10,16 @@ Start here to assess ACS telephony, review migration readiness and optionally pr
 
 | Path | Purpose |
 |---|---|
-| `Invoke-MigrationAssessment.ps1` | Read-only assessment (`-Mode Assess`), or assessment plus migration plan (`-Mode Plan`) |
+| `Invoke-MigrationAssessment.ps1` | Read-only assessment (`-Mode Assess`), assessment plus migration plan (`-Mode Plan`), or licensing only (`-Mode Licensing`) |
+| `Invoke-LicenseReadiness.ps1` | Licensing-only assessment without an ACS config; replaces the standalone `TPE-License-Readiness.ps1` |
 | `Test-TpeProvisioningInput.ps1` | Validates a provisioning input file against the schema |
 | `Invoke-TeamsTpeProvisioning.ps1` | Previews or applies approved Teams Phone Extensibility provisioning |
-| `src/` | PowerShell modules used by the assessment: `MigrationToolkit`, `D365Topology`, `TeamsReadiness`, `MigrationPlan` |
+| `src/` | PowerShell modules used by the assessment: `MigrationToolkit`, `D365Topology`, `TeamsReadiness`, `LicenseReadiness`, `MigrationPlan`, `AssessmentRunner` |
 | `config/` | Assessment config samples; also holds your `config.json` and `tpe-provisioning-input.json` |
 | `templates/` | Provisioning input samples plus plan, porting, approval and customer-action templates |
 | `schema/` | JSON Schema for the provisioning input; see [schema/README.md](schema/README.md) and [schema/AUTHORITY.md](schema/AUTHORITY.md) |
 | `output/` | Timestamped assessment evidence (`output/<timestamp>/`) |
-| `src/AssessmentRunner.psm1` | Orchestrates the full read-only assessment; shared by the CLI and the web UI |
+| `src/AssessmentRunner.psm1` | Orchestrates the read-only assessment and writes the consolidated readiness report; shared by the CLI and the web UI |
 | `web/` | Optional local web UI (`Start-WebUI.ps1`) for configs, assessments and the results dashboard |
 | `tools/New-DemoAssessment.ps1` | Generates a demo run from synthetic data, with no tenant or network access |
 | `tests/` | Offline Pester tests (`Invoke-Pester ./tests`) and the ACS-to-Teams-only reconciliation test |
@@ -78,7 +79,7 @@ Copy-Item ./config/config.sample.json ./config/config.json
 # Copy-Item ./config/config.acs-teams-only.sample.json ./config/config.json
 ```
 
-Edit the **complete** `config/config.json` with tenant ID, ACS connection string, ACS resource/subscription, target Resource Account domain and, if enabled, D365 URL. Preserve read-only settings. Never share ACS keys.
+Edit the **complete** `config/config.json` with tenant ID, ACS connection string, ACS resource/subscription, target Resource Account domain and, if enabled, D365 URL. Optionally set the `Licensing` section (see [License readiness](#license-readiness)). Preserve read-only settings. Never share ACS keys.
 
 ```powershell
 Connect-AzAccount -Tenant '<customer-tenant-guid>'
@@ -93,6 +94,7 @@ Review the newest `output/<timestamp>/` folder:
 | File | Review |
 |---|---|
 | `run-status.json` | Run outcome. Confirm `Status = Succeeded`; `Failed` includes the error. |
+| `Readiness-Report.md` and `.json` | **Start here.** Consolidated readiness: overall verdict, one status per area (ACS, domains, D365, Teams, licensing, plan) and the blockers to resolve |
 | `Assessment-Summary.json` | Overall result, blockers and read-only marker |
 | `Number-Reconciliation.csv` | Every number's source, target, conflicts and blockers |
 | `Domain-And-FQDN-Readiness.csv` | Direct Routing domains, SBC and gateway readiness |
@@ -101,8 +103,68 @@ Review the newest `output/<timestamp>/` folder:
 | `Migration-Plan.csv` and `Migration-Plan.json` | `-Mode Plan` only. Proposed waves and blockers; confirm `ExecutionAllowed = false` |
 | `DirectOffer-Porting-Package.csv` | Number-move **preparation only**, not a submitted request |
 | `Customer-Domain-Steps.md` | Microsoft 365 domain verification steps to send to the domain/DNS owner |
+| `License-Readiness-Summary.json` / `.csv` | License metrics, scan status and licensing verdict |
+| `License-Readiness-Findings.csv` | Licensing findings by area |
+| `License-SKU-Inventory.csv` | Subscribed SKUs with Phone System, Teams and resource-account flags and seat counts |
 
-Resolve failed datasets, unknown numbers, domain/SBC conflicts and assignment blockers before approval. **Stop here if you only need a plan.**
+Resolve failed datasets, unknown numbers, domain/SBC conflicts, assignment blockers and license gaps before approval. **Stop here if you only need a plan.**
+
+### License readiness
+
+License readiness is a standard, **read-only** part of the assessment. It runs automatically after the Teams readiness step whenever the Teams assessment is enabled (`Teams.Enabled`, on by default). It reuses the same sign-in and configuration: `Directory.Read.All` already covers subscribed SKUs and user license assignments, and the SKUs and Teams resource accounts collected for Teams readiness are reused. It never purchases, assigns or removes licenses.
+
+It checks:
+
+- Phone System (`MCOEV`) and resource-account (`PHONESYSTEM_VIRTUALUSER`, `MCOEV_VIRTUALUSER`) seat capacity across enabled SKUs.
+- Accounts with Phone System but no recognized Teams plan (`TEAMS1`, `TEAMS_GOV`, `TEAMS1_GOV`, `TEAMS1_FACULTY`, `TEAMS1_STUDENT`).
+- Existing Teams resource accounts without a resource-account license, or with sign-in enabled.
+- Whether free seats cover the new Phone System users and new resource accounts the migration needs.
+
+User licenses are read in memory only; no user list is exported.
+
+**Connected to the migration plan.** Every planned Resource Account (`TargetResourceAccountUPN`) that doesn't exist in Teams yet needs a resource-account seat. Unless you set `Licensing.AdditionalResourceAccounts`, that count is the licensing demand. In Plan mode each plan row gets a `ResourceAccountLicense` value:
+
+| Value | Meaning |
+|---|---|
+| `Seat available` | New Resource Account; a free seat is available. Free seats go to rows in plan order, Pilot first. |
+| `Seat needed` | New Resource Account and no free seat left. The row is blocked: *No free Teams Phone Resource Account license*. |
+| `Licensed` | The Resource Account exists and has a resource-account license. |
+| `Missing` | The Resource Account exists without a resource-account license. The row is blocked. |
+| `Not verified` | SKUs, users or Teams resource accounts could not be read, or the existing account couldn't be matched to Entra. The row is blocked until the license is verified. |
+
+`Migration-Plan.json` → `GlobalGates` also records `LicenseReadiness` (the licensing verdict) and `ResourceSeatsNeeded`.
+
+**Configuration** (`Licensing` section, all optional):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Enabled` | `true` | Run license checks with assessments. They also stop when `Teams.Enabled` is `false`. |
+| `AdditionalPhoneUsers` | `0` | Users who will **newly** need Phone System licenses. Not the total. |
+| `AdditionalResourceAccounts` | `null` | New resource accounts. `null` = count from the migration plan. |
+| `ScanUsers` | `true` | Read user license assignments (needed for entitlement and resource-account checks). |
+| `ScanResourceAccounts` | `true` | Check existing Teams resource accounts. |
+
+**Incomplete evidence is never read as "none".** If subscribed SKUs can't be read, seat counts and shortages are left unknown, and user and resource-account licenses aren't judged. If existing Teams resource accounts weren't checked, new accounts aren't counted from the plan; set `AdditionalResourceAccounts` instead. Both cases report *Manual validation required*.
+
+**Verdicts:** *Ready* means a specific check passed; it doesn't certify migration readiness. *Additional licenses required* means the demand exceeds free seats or an existing resource account is unlicensed. *Manual validation required* means evidence is incomplete or a scan was skipped. The licensing verdict is the most severe finding. In the consolidated report, *Additional licenses required* counts as *Action required*.
+
+**Limitations:** figures are an indicative, tenant-wide capacity comparison, not a purchase recommendation. Spare seats may not suit every user (prerequisites, SKU restrictions). Existing users' license reuse can't be assessed without a target-user roster. The recognized plan names may not cover every government or legacy variant, and this hasn't been validated in GCC, GCC High or DoD. Resource-account licenses may be free but must still be acquired and assigned.
+
+### Licensing-only assessment
+
+To check licensing without ACS details (for example, before an engagement starts), use either:
+
+```powershell
+# With an existing assessment config (tenant, sign-in method and Licensing section)
+./Invoke-MigrationAssessment.ps1 -ConfigPath ./config/config.json -Mode Licensing
+
+# Without a config: same parameters as the old TPE-License-Readiness.ps1, plus -TenantId
+./Invoke-LicenseReadiness.ps1 -TenantId '<customer-tenant-guid>' -AdditionalPhoneUsers 150 -AdditionalResourceAccounts 20
+./Invoke-LicenseReadiness.ps1 -TenantId '<customer-tenant-guid>' -SkipTeamsScan              # no Teams connection
+./Invoke-LicenseReadiness.ps1 -TenantId '<customer-tenant-guid>' -SkipUserScan -SkipTeamsScan # SKU inventory only
+```
+
+`Invoke-LicenseReadiness.ps1` also takes `-ConfigPath`, `-OutputDirectory` (default `output/licensing-<timestamp>`) and `-AuthMethod Interactive|DeviceCode`; command-line values override the config. It writes the `License-*` files, `Readiness-Report.md`/`.json` and `run-status.json`. A licensing-only run stops if subscribed SKUs can't be read. Unlike the old standalone script, it needs PowerShell 7.2+ and the file names have a `License-` prefix (`SKU-Inventory.csv` → `License-SKU-Inventory.csv`, and so on).
 
 ## 5. Optional: approved provisioning
 
@@ -211,6 +273,7 @@ The form maps to the same fields as `config/config.json`:
 | Sign-in | How the assessment signs in (see below) |
 | Azure Communication Services | Endpoint, **access key**, immutable resource ID, ARM resource ID, subscription ID, API versions |
 | Dynamics 365 | Tick if D365 Contact Center is in scope, then the environment URL |
+| Licensing | Whether license checks run with assessments, new Phone System users, new resource accounts (blank = from the migration plan), and which scans to run |
 | Migration planning | Resource Account domain and prefix, default targets, pilot count, cleanup days |
 | Safety flags | Shown locked. `ReadOnly = true`, `AllowExecution = false` and `ReleaseFromACSBeforeMove = false` are enforced on every save. |
 
@@ -234,8 +297,9 @@ Select **Save**. A green *Configuration is ready to run* means all required valu
 
 Select **Run assessment** on the configuration page, or **New assessment** on the Assessments page, then choose:
 
-- **Plan**: the assessment plus the migration plan. This is the usual choice.
-- **Assess**: the assessment only.
+- **Plan**: the assessment, license readiness and the migration plan. This is the usual choice.
+- **Assess**: the assessment and license readiness, without a plan.
+- **Licensing only**: license readiness alone. It needs only the tenant ID and sign-in, so it works on a configuration without ACS details. The configuration page also has a **Run licensing only** button.
 
 The run starts in its own PowerShell process, and the page switches to the **Log** tab. Complete any sign-in prompts: browser windows for Interactive, or the code in the log for Device code. When the run ends, the page reloads with the results. Only one assessment can run at a time.
 
@@ -246,13 +310,16 @@ Check the top of the run page first:
 - **Status:** `Succeeded`, `Running`, `Failed` (the reason is shown) or `Interrupted` (the process stopped unexpectedly).
 - **Safety markers:** a red *Stop: safety marker problem* means `ReadOnly = true` or `ExecutionAllowed = false` is missing. Don't continue.
 - **Summary tiles:** number counts by source, unknown numbers, assessment blockers, plan rows ready, and free Resource Account licenses.
-- **Global gates:** Teams readiness collected, D365 topology, SBC domains verified, and the Teams Phone Resource Account SKU.
+- **Readiness:** the overall verdict and one status per area (ACS numbers, domains, D365, Teams, licensing, migration plan) from the consolidated report.
+- **Global gates:** Teams readiness collected, D365 topology, SBC domains verified, the Teams Phone Resource Account SKU and license readiness.
 
 Then work through the tabs:
 
 | Tab | Source file | What to check |
 |---|---|---|
-| Migration plan | `Migration-Plan.csv` / `.json` | Filter **Blocked** and resolve each blocker. Search by number, UPN or blocker text. |
+| Readiness report | `Readiness-Report.md` / `.json` | The consolidated report. Download it to share with the customer or approvers. |
+| Migration plan | `Migration-Plan.csv` / `.json` | Filter **Blocked** and resolve each blocker. Search by number, UPN or blocker text. The **RA license** column shows each row's resource-account license status. |
+| Licensing | `License-Readiness-*`, `License-SKU-Inventory.csv` | Licensing verdict, scan status, seat capacity, findings and subscribed SKUs |
 | Number reconciliation | `Number-Reconciliation.csv` | Every number has one source model and target. Investigate `Unknown` and any blocking issue. |
 | Domains & SBC | `Domain-And-FQDN-Readiness.csv` | Required domains are verified, and Teams gateway collisions are expected. |
 | Data collection | `Teams-Readiness-Status.csv`, `D365-Topology-Status.csv` | Every dataset says *Succeeded*. A failed dataset means missing evidence, not success. |
