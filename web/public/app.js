@@ -321,7 +321,7 @@ async function viewRun(id) {
       kpi('Phone System seats free', lic.PhoneSkuUnassignedSeats),
       kpi('Resource account seats free', lic.ResourceSkuUnassignedSeats),
       kpi('New resource accounts', lic.AdditionalResourceAccounts),
-      kpi('Resource seats to acquire', lic.AdditionalResourceSeats, lic.AdditionalResourceSeats ? 'bad' : 'ok'),
+      kpi('Resource seats to acquire', lic.AdditionalResourceSeats, lic.AdditionalResourceSeats == null ? '' : lic.AdditionalResourceSeats ? 'bad' : 'ok'),
       kpi('Teams resource accounts', lic.TeamsResourceInstances),
       kpi('Missing resource license', lic.MatchedResourceInstancesMissingLicense, lic.MatchedResourceInstancesMissingLicense ? 'bad' : '')));
   }
@@ -461,9 +461,10 @@ function datasetTable(rows) {
 }
 
 function licensingView(id, lic, findings, skus) {
+  const n = v => (v === null || v === undefined) ? '–' : v;
   const metric = (label, value, hint) => el('li', {}, el('div', {}, label, hint ? el('div', { class: 'muted' }, hint) : null), el('strong', {}, value ?? 'n/a'));
   const scan = v => !v ? 'n/a' : v === 'Complete' ? el('span', { class: 'badge ok' }, 'Complete') : el('span', { class: `badge ${v === 'Skipped' ? '' : 'warn'}`, title: v }, v.startsWith('Unavailable') ? 'Unavailable' : v);
-  const src = { MigrationPlan: 'From the migration plan', Config: 'From the configuration', NotSpecified: 'Not specified' }[lic.AdditionalResourceAccountsSource] || '';
+  const src = { MigrationPlan: 'From the migration plan', Config: 'From the configuration', NotSpecified: 'Not specified', NotVerified: 'Not counted: Teams resource accounts were not checked' }[lic.AdditionalResourceAccountsSource] || '';
   return [
     el('div', { class: 'grid two' },
       el('div', { class: 'card' },
@@ -474,10 +475,10 @@ function licensingView(id, lic, findings, skus) {
           el('li', {}, 'Teams resource account scan', scan(lic.TeamsScan)))),
       el('div', { class: 'card' }, el('h2', {}, 'Capacity'),
         el('ul', { class: 'gates' },
-          metric('Phone System seats (free / purchased)', `${lic.PhoneSkuUnassignedSeats} / ${lic.PhoneSkuPurchasedSeats}`),
-          metric('Resource account seats (free / purchased)', `${lic.ResourceSkuUnassignedSeats} / ${lic.ResourceSkuPurchasedSeats}`),
-          metric('New Phone System users', lic.AdditionalPhoneUsers, `Phone seats to acquire: ${lic.IndicativeAdditionalPhoneSeats}`),
-          metric('New resource accounts', lic.AdditionalResourceAccounts, `${src}. Resource seats to acquire: ${lic.AdditionalResourceSeats}`)))),
+          metric('Phone System seats (free / purchased)', `${n(lic.PhoneSkuUnassignedSeats)} / ${n(lic.PhoneSkuPurchasedSeats)}`),
+          metric('Resource account seats (free / purchased)', `${n(lic.ResourceSkuUnassignedSeats)} / ${n(lic.ResourceSkuPurchasedSeats)}`),
+          metric('New Phone System users', lic.AdditionalPhoneUsers, `Phone seats to acquire: ${n(lic.IndicativeAdditionalPhoneSeats)}`),
+          metric('New resource accounts', n(lic.AdditionalResourceAccounts), `${src}. Resource seats to acquire: ${n(lic.AdditionalResourceSeats)}`)))),
     el('h3', { class: 'section-title' }, 'Findings'),
     table([
       { label: 'Area', key: 'Area' },

@@ -181,7 +181,11 @@ function New-LicenseReadinessResult {
     foreach ($s in @($Inventory.Skus)) { if ($s) { $skuMap[[string](Get-LicProp $s 'SkuId')] = $s } }
     $usersById = @{}; $resourceLicensed = @{}
     $effectivePhone = $null; $phoneWithoutTeams = $null; $assignedResource = $null
-    if ($Inventory.UserScan -eq 'Complete') {
+    # License assignments are SKU IDs; without the SKU list they cannot be interpreted, so no conclusions are drawn.
+    if ($Inventory.UserScan -eq 'Complete' -and !$skuOk) {
+        & $add 'Teams entitlement' 'Manual validation required' 'Subscribed SKUs could not be read, so user license assignments cannot be interpreted.'
+    }
+    elseif ($Inventory.UserScan -eq 'Complete') {
         $effectivePhone = 0; $phoneWithoutTeams = 0; $assignedResource = 0
         foreach ($u in @($Inventory.Users)) {
             $uid = [string](Get-LicProp $u 'Id')
@@ -218,6 +222,9 @@ function New-LicenseReadinessResult {
         if ($Inventory.UserScan -ne 'Complete') {
             & $add 'Resource account validation' 'Manual validation required' 'Teams resource accounts discovered but user licensing scan was not completed.'
         }
+        elseif (!$skuOk) {
+            & $add 'Resource account validation' 'Manual validation required' 'Teams resource accounts discovered, but subscribed SKUs could not be read, so their licenses cannot be checked.'
+        }
         else {
             $resourceMissing = 0; $signInEnabled = 0
             foreach ($inst in @($Inventory.Instances)) {
@@ -253,12 +260,17 @@ function New-LicenseReadinessResult {
     $plannedNew = @(@($PlannedResourceAccountUpns) | Where-Object { $_ -and -not $existingUpns.ContainsKey(([string]$_).ToLowerInvariant()) } | Sort-Object -Unique)
     $raSource = 'Config'
     if ($null -eq $AdditionalResourceAccounts) {
-        if ($PSBoundParameters.ContainsKey('PlannedResourceAccountUpns')) { $AdditionalResourceAccounts = $plannedNew.Count; $raSource = 'MigrationPlan' }
-        else { $AdditionalResourceAccounts = 0; $raSource = 'NotSpecified' }
+        if (!$PSBoundParameters.ContainsKey('PlannedResourceAccountUpns')) { $AdditionalResourceAccounts = 0; $raSource = 'NotSpecified' }
+        elseif ($Inventory.TeamsScan -eq 'Complete') { $AdditionalResourceAccounts = $plannedNew.Count; $raSource = 'MigrationPlan' }
+        else {
+            # Without the list of existing Teams resource accounts, every planned account would look new.
+            $raSource = 'NotVerified'
+        }
     }
 
-    $phoneGap = [math]::Max(0, $AdditionalPhoneUsers - $cap.PhoneFree)
-    $resourceGap = [math]::Max(0, [int]$AdditionalResourceAccounts - $cap.ResourceFree)
+    # Gaps are only meaningful against known capacity and known demand; otherwise they stay unknown (null).
+    $phoneGap = if ($skuOk) { [math]::Max(0, $AdditionalPhoneUsers - $cap.PhoneFree) } else { $null }
+    $resourceGap = if ($skuOk -and $null -ne $AdditionalResourceAccounts) { [math]::Max(0, [int]$AdditionalResourceAccounts - $cap.ResourceFree) } else { $null }
     if (!$skuOk) { & $add 'Incremental Phone capacity' 'Manual validation required' 'License capacity unknown because subscribed SKUs could not be read.' }
     elseif ($phoneGap -gt 0) { & $add 'Incremental Phone capacity' 'Additional licenses required' "At least $phoneGap more Phone System seats indicated by the incremental target; verify eligible SKU types and user overlap." }
     elseif ($AdditionalPhoneUsers -gt 0) { & $add 'Incremental Phone capacity' 'Manual validation required' 'Spare Phone System seats cover the numeric target, but target-user entitlement and SKU applicability are not validated.' }
@@ -266,6 +278,7 @@ function New-LicenseReadinessResult {
 
     $raFrom = if ($raSource -eq 'MigrationPlan') { ' (planned Resource Accounts that do not exist in Teams yet)' } else { '' }
     if (!$skuOk) { & $add 'Incremental resource capacity' 'Manual validation required' 'License capacity unknown because subscribed SKUs could not be read.' }
+    elseif ($raSource -eq 'NotVerified') { & $add 'Incremental resource capacity' 'Manual validation required' "New resource accounts could not be counted from the migration plan because existing Teams resource accounts were not checked ($($Inventory.TeamsScan)). Set Licensing.AdditionalResourceAccounts or rerun with the Teams scan." }
     elseif ($resourceGap -gt 0) { & $add 'Incremental resource capacity' 'Additional licenses required' "$resourceGap additional resource account seats need to be acquired (may be zero cost) for $AdditionalResourceAccounts new accounts$raFrom." }
     elseif ($AdditionalResourceAccounts -gt 0) { & $add 'Incremental resource capacity' 'Ready' "Unassigned resource account seats cover $AdditionalResourceAccounts new accounts$raFrom." }
     elseif ($raSource -eq 'MigrationPlan') { & $add 'Incremental resource capacity' 'Ready' 'All Resource Accounts in the migration plan already exist; no new resource account seats needed.' }
@@ -282,16 +295,16 @@ function New-LicenseReadinessResult {
         UserScan                                  = $Inventory.UserScan
         TeamsScan                                 = $Inventory.TeamsScan
         AdditionalPhoneUsers                      = $AdditionalPhoneUsers
-        AdditionalResourceAccounts                = [int]$AdditionalResourceAccounts
+        AdditionalResourceAccounts                = if ($null -ne $AdditionalResourceAccounts) { [int]$AdditionalResourceAccounts } else { $null }
         AdditionalResourceAccountsSource          = $raSource
-        PhoneSkuPurchasedSeats                    = $cap.PhonePurchased
-        PhoneSkuAssignedSeats                     = $cap.PhoneAssigned
-        PhoneSkuUnassignedSeats                   = $cap.PhoneFree
+        PhoneSkuPurchasedSeats                    = if ($skuOk) { $cap.PhonePurchased } else { $null }
+        PhoneSkuAssignedSeats                     = if ($skuOk) { $cap.PhoneAssigned } else { $null }
+        PhoneSkuUnassignedSeats                   = if ($skuOk) { $cap.PhoneFree } else { $null }
         UniqueAccountsWithEnabledPhonePlan        = $effectivePhone
         PhoneAccountsWithoutRecognizedTeamsPlan   = $phoneWithoutTeams
-        ResourceSkuPurchasedSeats                 = $cap.ResourcePurchased
-        ResourceSkuAssignedSeats                  = $cap.ResourceAssigned
-        ResourceSkuUnassignedSeats                = $cap.ResourceFree
+        ResourceSkuPurchasedSeats                 = if ($skuOk) { $cap.ResourcePurchased } else { $null }
+        ResourceSkuAssignedSeats                  = if ($skuOk) { $cap.ResourceAssigned } else { $null }
+        ResourceSkuUnassignedSeats                = if ($skuOk) { $cap.ResourceFree } else { $null }
         AccountsAssignedResourceSku               = $assignedResource
         TeamsResourceInstances                    = $instanceCount
         MatchedResourceInstancesMissingLicense    = $resourceMissing
@@ -326,4 +339,21 @@ function Export-LicenseReadiness {
         Export-Csv (Join-Path $OutputPath 'License-Readiness-Summary.csv') -NoTypeInformation -Encoding utf8BOM
 }
 
-Export-ModuleMember -Function Get-LicensingSettings, Get-LicenseInventory, New-LicenseCapacity, New-LicenseReadinessResult, Export-LicenseReadiness
+function Write-LicensingConfigFile {
+    # Writes the config for a licensing-only run. Licensing never uses ACS or D365, so only the sections it
+    # needs are written, which keeps the ACS access key out of temporary files. The file is created new and,
+    # on macOS/Linux, readable by the current user only (Windows temp folders are already per-user).
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Config, [Parameter(Mandatory)][string]$Path)
+    $keep = [ordered]@{}
+    foreach ($k in 'TenantId', 'Assessment', 'Migration', 'Porting', 'Teams', 'Licensing', 'Auth') {
+        if ($Config.Contains($k)) { $keep[$k] = $Config[$k] }
+    }
+    $opts = [IO.FileStreamOptions]::new()
+    $opts.Mode = [IO.FileMode]::CreateNew
+    $opts.Access = [IO.FileAccess]::Write
+    if (!$IsWindows) { $opts.UnixCreateMode = [IO.UnixFileMode]'UserRead, UserWrite' }
+    $writer = [IO.StreamWriter]::new([IO.FileStream]::new($Path, $opts), [Text.UTF8Encoding]::new($false))
+    try { $writer.Write(($keep | ConvertTo-Json -Depth 20)) } finally { $writer.Dispose() }
+}
+
+Export-ModuleMember -Function Write-LicensingConfigFile, Get-LicensingSettings, Get-LicenseInventory, New-LicenseCapacity, New-LicenseReadinessResult, Export-LicenseReadiness

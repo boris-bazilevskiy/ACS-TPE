@@ -139,7 +139,10 @@ function New-ReadinessReport {
         $dom = @($Assessment.DomainReadiness)
         $unverified = @($dom | Where-Object DomainStatus -NE 'VerifiedExactDomain')
         $collide = @($dom | Where-Object FqdnStatus -EQ 'CollisionOrExisting')
-        if (!$dom.Count) { & $add 'Domains and SBCs' 'Ready' 'No ACS Direct Routing trunks, so no SBC domains to verify.' }
+        # An empty trunk list only means "no Direct Routing" when the SIP configuration was actually read.
+        $sipError = Get-CfgValue (Get-CfgValue $Assessment 'ACS') 'SipError'
+        if ($sipError) { & $add 'Domains and SBCs' 'Manual validation required' "ACS SIP configuration could not be read ($sipError). Direct Routing trunks and SBC domains were not checked, and Direct Routing numbers may show as unknown." }
+        elseif (!$dom.Count) { & $add 'Domains and SBCs' 'Ready' 'No ACS Direct Routing trunks, so no SBC domains to verify.' }
         elseif ($unverified.Count) { & $add 'Domains and SBCs' 'Action required' "$($unverified.Count) of $($dom.Count) required SBC domains are not verified in Microsoft 365: $(($unverified.RequiredDomain | Sort-Object -Unique) -join ', ')." }
         elseif ($collide.Count) { & $add 'Domains and SBCs' 'Manual validation required' "$($collide.Count) SBC FQDNs already exist as Teams PSTN gateways; confirm ownership." }
         else { & $add 'Domains and SBCs' 'Ready' "All $($dom.Count) required SBC domains are verified." }
@@ -163,8 +166,14 @@ function New-ReadinessReport {
     if ($License) {
         $ls = $License.Summary
         $st = switch ($ls.OverallVerdict) { 'Additional licenses required' { 'Action required' } 'Manual validation required' { 'Manual validation required' } default { 'Ready' } }
-        $from = switch ($ls.AdditionalResourceAccountsSource) { 'MigrationPlan' { 'from the migration plan' } 'Config' { 'from the configuration' } default { 'not specified' } }
-        & $add 'Licensing' $st ("{0}. Phone System seats free: {1}. Resource account seats free: {2}; new resource accounts: {3} ({4}); resource seats to acquire: {5}." -f $ls.OverallVerdict, $ls.PhoneSkuUnassignedSeats, $ls.ResourceSkuUnassignedSeats, $ls.AdditionalResourceAccounts, $from, $ls.AdditionalResourceSeats)
+        if ($ls.SkuScan -ne 'Complete') {
+            & $add 'Licensing' $st "$($ls.OverallVerdict). License capacity is unknown because subscribed SKUs could not be read ($($ls.SkuScan))."
+        }
+        else {
+            $from = switch ($ls.AdditionalResourceAccountsSource) { 'MigrationPlan' { 'from the migration plan' } 'Config' { 'from the configuration' } 'NotVerified' { 'not counted: Teams resource accounts were not checked' } default { 'not specified' } }
+            $unknown = { param($v) if ($null -eq $v) { 'unknown' } else { $v } }
+            & $add 'Licensing' $st ("{0}. Phone System seats free: {1}. Resource account seats free: {2}; new resource accounts: {3} ({4}); resource seats to acquire: {5}." -f $ls.OverallVerdict, $ls.PhoneSkuUnassignedSeats, $ls.ResourceSkuUnassignedSeats, (& $unknown $ls.AdditionalResourceAccounts), $from, (& $unknown $ls.AdditionalResourceSeats))
+        }
     }
     else { & $add 'Licensing' 'Not assessed' 'Licensing checks are disabled (Licensing.Enabled = false or Teams.Enabled = false).' }
 

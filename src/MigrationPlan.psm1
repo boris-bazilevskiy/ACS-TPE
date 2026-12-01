@@ -59,7 +59,11 @@ function New-MigrationPlan {
                 $c = $lic.Checked[$upn.ToLowerInvariant()]
                 if ($c -and $c.Matched -and $c.Licensed) { $raLicense = 'Licensed' }
                 elseif ($c -and $c.Matched) { $raLicense = 'Missing'; $block += 'Existing Resource Account has no resource account license' }
-                else { $raLicense = 'Not verified' }
+                else {
+                    # Exists, but its license could not be checked (user scan not complete, or the Teams account
+                    # could not be matched to Entra). Unverified licensing must not leave the row Ready.
+                    $raLicense = 'Not verified'; $block += 'Resource account license not verified'
+                }
             }
             else {
                 $seatsNeeded++

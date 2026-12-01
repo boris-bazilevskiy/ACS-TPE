@@ -58,7 +58,9 @@ if ($AuthMethod) { $config.Auth = [ordered]@{ Method = $AuthMethod } }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root "output/licensing-$(Get-Date -Format 'yyyyMMdd-HHmmss')" }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "acs-tpe-licensing-$([guid]::NewGuid().Guid).json"
 try {
-    $config | ConvertTo-Json -Depth 20 | Set-Content $tmp -Encoding utf8
+    # Keeps only what licensing needs (no ACS key) and creates the file readable by the current user only.
+    Import-Module (Join-Path $root 'src/LicenseReadiness.psm1') -DisableNameChecking
+    Write-LicensingConfigFile -Config $config -Path $tmp
     $name = if ($ConfigPath) { Split-Path $ConfigPath -Leaf } else { 'licensing (command line)' }
     & (Join-Path $root 'Invoke-MigrationAssessment.ps1') -ConfigPath $tmp -Mode Licensing -OutputPath $OutputDirectory -ConfigName $name
 }

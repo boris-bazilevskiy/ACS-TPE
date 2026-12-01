@@ -130,7 +130,7 @@ User licenses are read in memory only; no user list is exported.
 | `Seat needed` | New Resource Account and no free seat left. The row is blocked: *No free Teams Phone Resource Account license*. |
 | `Licensed` | The Resource Account exists and has a resource-account license. |
 | `Missing` | The Resource Account exists without a resource-account license. The row is blocked. |
-| `Not verified` | SKUs or Teams resource accounts could not be read, or the account couldn't be matched. The row is blocked when capacity is unknown. |
+| `Not verified` | SKUs, users or Teams resource accounts could not be read, or the existing account couldn't be matched to Entra. The row is blocked until the license is verified. |
 
 `Migration-Plan.json` → `GlobalGates` also records `LicenseReadiness` (the licensing verdict) and `ResourceSeatsNeeded`.
 
@@ -143,6 +143,8 @@ User licenses are read in memory only; no user list is exported.
 | `AdditionalResourceAccounts` | `null` | New resource accounts. `null` = count from the migration plan. |
 | `ScanUsers` | `true` | Read user license assignments (needed for entitlement and resource-account checks). |
 | `ScanResourceAccounts` | `true` | Check existing Teams resource accounts. |
+
+**Incomplete evidence is never read as "none".** If subscribed SKUs can't be read, seat counts and shortages are left unknown, and user and resource-account licenses aren't judged. If existing Teams resource accounts weren't checked, new accounts aren't counted from the plan; set `AdditionalResourceAccounts` instead. Both cases report *Manual validation required*.
 
 **Verdicts:** *Ready* means a specific check passed; it doesn't certify migration readiness. *Additional licenses required* means the demand exceeds free seats or an existing resource account is unlicensed. *Manual validation required* means evidence is incomplete or a scan was skipped. The licensing verdict is the most severe finding. In the consolidated report, *Additional licenses required* counts as *Action required*.
 

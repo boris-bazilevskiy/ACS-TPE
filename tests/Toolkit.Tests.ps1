@@ -375,7 +375,7 @@ Describe 'Licensing in the migration plan and report' {
     }
     It 'takes the most severe section as the overall verdict' {
         $r = New-ReadinessReport -Config (New-SafeConfig) -Mode Licensing -License ([pscustomobject]@{
-                Summary  = [ordered]@{ OverallVerdict = 'Manual validation required'; PhoneSkuUnassignedSeats = 1; ResourceSkuUnassignedSeats = 1; AdditionalResourceAccounts = 0; AdditionalResourceAccountsSource = 'Config'; AdditionalResourceSeats = 0 }
+                Summary  = [ordered]@{ SkuScan = 'Complete'; OverallVerdict = 'Manual validation required'; PhoneSkuUnassignedSeats = 1; ResourceSkuUnassignedSeats = 1; AdditionalResourceAccounts = 0; AdditionalResourceAccountsSource = 'Config'; AdditionalResourceSeats = 0 }
                 Findings = @() })
         $r.OverallVerdict | Should -Be 'Manual validation required'
         $r.Scenario | Should -Be 'Licensing only'
@@ -414,6 +414,82 @@ Describe 'Licensing-only run' {
     }
     It 'standalone script requires a tenant' {
         { & "$root/Invoke-LicenseReadiness.ps1" -OutputDirectory (Join-Path $TestDrive 'x') } | Should -Throw '*TenantId*'
+    }
+}
+
+Describe 'Incomplete evidence is not read as none (Copilot review, PR #2)' {
+    BeforeAll {
+        $script:sku = [pscustomobject]@{ SkuPartNumber = 'PHONESYSTEM_VIRTUALUSER'; SkuId = 'ra'; CapabilityStatus = 'Enabled'; ConsumedUnits = 0
+            PrepaidUnits = [pscustomobject]@{ Enabled = 0 }; ServicePlans = @() }
+    }
+    It 'writes the licensing temp config without ACS and readable by the owner only' {
+        $c = New-SafeConfig; $c.ACS.ConnectionString = 'endpoint=https://x/;accesskey=c2VjcmV0'
+        $p = Join-Path $TestDrive 'lic.json'
+        Write-LicensingConfigFile -Config $c -Path $p
+        $text = Get-Content $p -Raw
+        $text | Should -Not -Match 'c2VjcmV0'
+        ($text | ConvertFrom-Json -AsHashtable).Contains('ACS') | Should -BeFalse
+        ($text | ConvertFrom-Json).Licensing | Should -Not -BeNullOrEmpty
+        if (!$IsWindows) { (Get-Item $p).UnixFileMode | Should -Be ([IO.UnixFileMode]'UserRead, UserWrite') }
+        { Write-LicensingConfigFile -Config $c -Path $p } | Should -Throw   # never overwrites an existing file
+    }
+    It 'reports a SIP collection failure as manual validation, not "no trunks"' {
+        $a = [pscustomobject]@{
+            ACS = [pscustomobject]@{ SipError = '403 Forbidden' }; DomainReadiness = @(); Reconciliation = @()
+            Summary = [ordered]@{ DirectOffer = 1; DirectRouting = 0; Unknown = 0 }
+        }
+        $r = New-ReadinessReport -Config (New-SafeConfig) -Mode Assess -Assessment $a
+        $sec = $r.Sections | Where-Object Area -EQ 'Domains and SBCs'
+        $sec.Status | Should -Be 'Manual validation required'
+        $sec.Detail | Should -Match '403 Forbidden'
+    }
+    It 'draws no license conclusions from users or resource accounts when SKUs could not be read' {
+        $inv = Get-LicenseInventory -SkusError 'Forbidden' -Users @(
+            [pscustomobject]@{ Id = 'ra1'; AccountEnabled = $false; AssignedLicenses = @([pscustomobject]@{ SkuId = 'ra'; DisabledPlans = @() }) }
+        ) -ResourceAccounts @([pscustomobject]@{ ObjectId = 'ra1'; UserPrincipalName = 'ra1@contoso.com' })
+        $r = New-LicenseReadinessResult -Inventory $inv
+        ($r.Findings | Where-Object Area -EQ 'Teams entitlement').Status | Should -Be 'Manual validation required'
+        ($r.Findings | Where-Object Area -EQ 'Resource account validation').Status | Should -Be 'Manual validation required'
+        $r.Summary.MatchedResourceInstancesMissingLicense | Should -BeNullOrEmpty
+        @($r.Findings | Where-Object Status -EQ 'Additional licenses required').Count | Should -Be 0
+    }
+    It 'does not count planned accounts as new when Teams resource accounts were not checked' {
+        $inv = Get-LicenseInventory -Skus @($sku) -SkipUserScan -SkipTeamsScan
+        $r = New-LicenseReadinessResult -Inventory $inv -PlannedResourceAccountUpns @('ra_1@contoso.com', 'ra_2@contoso.com')
+        $r.Summary.AdditionalResourceAccountsSource | Should -Be 'NotVerified'
+        $r.Summary.AdditionalResourceAccounts | Should -BeNullOrEmpty
+        $r.Summary.AdditionalResourceSeats | Should -BeNullOrEmpty
+        ($r.Findings | Where-Object Area -EQ 'Incremental resource capacity').Status | Should -Be 'Manual validation required'
+        # An explicit count still works without the Teams scan.
+        $r2 = New-LicenseReadinessResult -Inventory $inv -AdditionalResourceAccounts 2 -PlannedResourceAccountUpns @('ra_1@contoso.com')
+        $r2.Summary.AdditionalResourceSeats | Should -Be 2
+    }
+    It 'leaves capacity and gaps unknown when SKUs could not be read' {
+        $inv = Get-LicenseInventory -SkusError 'Forbidden' -SkipUserScan -SkipTeamsScan
+        $r = New-LicenseReadinessResult -Inventory $inv -AdditionalPhoneUsers 3 -AdditionalResourceAccounts 5
+        foreach ($k in 'PhoneSkuPurchasedSeats', 'PhoneSkuUnassignedSeats', 'ResourceSkuPurchasedSeats', 'ResourceSkuUnassignedSeats', 'IndicativeAdditionalPhoneSeats', 'AdditionalResourceSeats') {
+            $r.Summary[$k] | Should -BeNullOrEmpty -Because $k
+        }
+        $report = New-ReadinessReport -Config (New-SafeConfig) -Mode Licensing -License $r
+        ($report.Sections | Where-Object Area -EQ 'Licensing').Detail | Should -Match 'capacity is unknown'
+    }
+    It 'blocks a plan row whose existing Resource Account license could not be verified' {
+        $c = New-SafeConfig
+        $upn = Get-TargetResourceAccountUpn '+12065550100' $c
+        $teams = [pscustomobject]@{
+            Datasets = @{ PhoneAssignments = [pscustomobject]@{ Records = @() }; ResourceAccounts = [pscustomobject]@{ Succeeded = $true; Records = @([pscustomobject]@{ UserPrincipalName = $upn; ObjectId = 'x' }) } }
+            Status = @(); RALicenseCapacity = [pscustomobject]@{ SkuPresent = $true; Available = 1 }
+        }
+        $lic = [pscustomobject]@{
+            Summary = [ordered]@{ SkuScan = 'Complete'; ResourceSkuUnassignedSeats = 1; OverallVerdict = 'Manual validation required' }
+            ResourceAccounts = @([pscustomobject]@{ UserPrincipalName = $upn; ObjectId = 'x'; Matched = $false; Licensed = $null })
+        }
+        $recon = @([pscustomobject]@{ PhoneNumber = '+12065550100'; SourceModel = 'ACS Direct Offer'; TargetModel = 'Teams Calling Plan'; BlockingIssue = ''; D365Status = 'NotApplicable'; D365RecordId = $null })
+        $plan = New-MigrationPlan -Config $c -D365Topology $null -TeamsReadiness $teams -Reconciliation $recon -DomainReadiness @() -LicenseReadiness $lic
+        $row = $plan.Waves[0]
+        $row.ResourceAccountLicense | Should -Be 'Not verified'
+        $row.Ready | Should -BeFalse
+        $row.Blockers | Should -Match 'Resource account license not verified'
     }
 }
 
