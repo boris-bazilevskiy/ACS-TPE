@@ -1,0 +1,123 @@
+{
+  "SchemaVersion": "1.0",
+  "PlanId": "GENERATED-GUID",
+  "PlanName": "Contoso ACS and D365 Contact Center migration",
+  "TenantId": "11111111-1111-1111-1111-111111111111",
+  "ExecutionAllowed": false,
+  "ApprovalRequired": true,
+  "OverallStatus": "Draft",
+  "GlobalGates": {
+    "ACSInventoryComplete": false,
+    "D365TopologyComplete": false,
+    "TeamsReadinessComplete": false,
+    "DomainReadiness": false,
+    "ResourceAccountLicenseCapacity": 0,
+    "EmergencyReadiness": false,
+    "RollbackPlanPresent": true
+  },
+  "Approvals": [
+    {
+      "Role": "Customer change owner",
+      "Approver": "",
+      "Status": "Pending",
+      "ApprovedAtUtc": null,
+      "Comment": ""
+    },
+    {
+      "Role": "D365 Contact Center owner",
+      "Approver": "",
+      "Status": "Pending",
+      "ApprovedAtUtc": null,
+      "Comment": ""
+    },
+    {
+      "Role": "Teams telephony owner",
+      "Approver": "",
+      "Status": "Pending",
+      "ApprovedAtUtc": null,
+      "Comment": ""
+    }
+  ],
+  "Waves": [
+    {
+      "WaveId": "PILOT-01",
+      "WaveName": "Pilot",
+      "Status": "Draft",
+      "RequestedCutoverUtc": null,
+      "ChangeWindowMinutes": 60,
+      "Numbers": [
+        {
+          "PhoneNumber": "+12065550100",
+          "SourceModel": "ACS Direct Routing",
+          "TargetModel": "Teams Direct Routing",
+          "ACSResourceId": "/subscriptions/.../communicationServices/contoso-acs",
+          "D365Environment": "https://contoso.crm.dynamics.com",
+          "D365RecordId": "00000000-0000-0000-0000-000000000000",
+          "D365Workstream": "Customer Service Voice",
+          "D365Queue": "Tier 1 Support",
+          "TargetResourceAccountUPN": "cc-ra-12065550100@contoso.com",
+          "TargetEmergencyLocationId": "",
+          "ApprovalStatus": "Pending",
+          "Readiness": "Blocked",
+          "Blockers": [
+            "Required Microsoft 365 domain is not verified"
+          ],
+          "ValidationTests": [
+            "Inbound",
+            "Outbound",
+            "IVR",
+            "Queue",
+            "Transfer",
+            "Recording",
+            "Emergency"
+          ],
+          "RollbackCheckpoint": "ACS retained until production validation",
+          "CleanupAfterDays": 14,
+          "DirectRouting": {
+            "CurrentACSSbcFqdn": "sbc1.voice.contoso.com",
+            "RequiredM365Domain": "voice.contoso.com",
+            "DomainStatus": "Missing",
+            "TeamsSbcFqdn": "sbc1-teams.voice.contoso.com",
+            "CutoverStrategy": "SafeParallelAlias"
+          },
+          "DirectOffer": null
+        },
+        {
+          "PhoneNumber": "+12065550101",
+          "SourceModel": "ACS Direct Offer",
+          "TargetModel": "Teams Calling Plan",
+          "ACSResourceId": "/subscriptions/.../communicationServices/contoso-acs",
+          "D365Environment": "https://contoso.crm.dynamics.com",
+          "D365RecordId": "00000000-0000-0000-0000-000000000000",
+          "D365Workstream": "Customer Service Voice",
+          "D365Queue": "Tier 1 Support",
+          "TargetResourceAccountUPN": "cc-ra-12065550101@contoso.com",
+          "TargetEmergencyLocationId": "",
+          "ApprovalStatus": "Pending",
+          "Readiness": "Blocked",
+          "Blockers": [
+            "Support-assisted number migration has not been scheduled"
+          ],
+          "ValidationTests": [
+            "Inbound",
+            "Outbound",
+            "IVR",
+            "Queue",
+            "Transfer",
+            "Recording",
+            "Emergency"
+          ],
+          "RollbackCheckpoint": "ACS retained until production validation",
+          "CleanupAfterDays": 14,
+          "DirectRouting": null,
+          "DirectOffer": {
+            "NumberOrigin": "AcquiredFromACS",
+            "PortingPackageStatus": "NotPrepared",
+            "RequestedCutoverUtc": null,
+            "ReleaseFromACSBeforeMove": false
+          }
+        }
+      ]
+    }
+  ]
+}

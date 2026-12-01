@@ -1,0 +1,68 @@
+{
+  "TenantId": "11111111-1111-1111-1111-111111111111",
+  "Assessment": {
+    "CustomerName": "Contoso",
+    "EngagementName": "ACS-D365-to-Teams-Migration",
+    "AssessmentOwner": "customer.admin@contoso.com",
+    "ReadOnly": true
+  },
+  "ACS": {
+    "ConnectionString": "endpoint=https://contoso-acs.communication.azure.com/;accesskey=REPLACE_ME",
+    "ImmutableResourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-acs-prod/providers/Microsoft.Communication/communicationServices/contoso-acs",
+    "SubscriptionId": "22222222-2222-2222-2222-222222222222",
+    "PhoneNumbersApiVersion": "2025-06-01",
+    "SipRoutingApiVersion": "2023-04-01-preview"
+  },
+  "D365": {
+    "Enabled": false
+  },
+  "Teams": {
+    "Enabled": true,
+    "CheckResourceAccounts": true,
+    "CheckPhoneAssignments": true,
+    "CheckPstnGateways": true,
+    "CheckVoiceRoutes": true,
+    "CheckVoiceRoutingPolicies": true,
+    "CheckEmergencyLocations": true,
+    "CheckResourceAccountLicenses": true
+  },
+  "Migration": {
+    "DefaultDirectRoutingTarget": "Teams Direct Routing",
+    "DefaultDirectOfferTarget": "Teams Calling Plan",
+    "DirectRoutingCutoverStrategy": "SafeParallelAlias",
+    "ResourceAccountDomain": "contoso.com",
+    "ResourceAccountPrefix": "cc-ra-",
+    "PilotNumberCount": 1,
+    "CleanupAfterDays": 14,
+    "RequireDomainVerification": true,
+    "RequireEmergencyLocation": true,
+    "RequireExplicitApproval": true,
+    "AllowExecution": false,
+    "DefaultValidationTests": [
+      "Inbound",
+      "Outbound",
+      "IVR",
+      "Queue",
+      "Transfer",
+      "Recording",
+      "Emergency"
+    ]
+  },
+  "Porting": {
+    "NumberOrigin": "Unknown",
+    "TargetTeamsPstnModel": "Calling Plan",
+    "TargetTeamsNumberType": "Service",
+    "IntendedTeamsCapability": "Voice Apps",
+    "RequestedCutoverUtc": null,
+    "ReleaseFromACSBeforeMove": false
+  },
+  "Tpe": {
+    "ApplicationId": "33333333-3333-3333-3333-333333333333",
+    "AcsImmutableResourceId": "44444444-4444-4444-4444-444444444444",
+    "IncomingCallDelivery": "EventGrid",
+    "EventGridSubscriptionName": "tpe-incoming-call",
+    "EventGridEndpoint": "https://REPLACE_WITH_PUBLIC_HTTPS_ENDPOINT/api/incomingCall",
+    "CreateEventGridSubscription": false,
+    "AccessAssignmentApiVersion": "2025-06-30"
+  }
+}

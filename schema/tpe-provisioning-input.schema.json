@@ -1,0 +1,530 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.com/acs-d365-teams/tpe-provisioning-input.schema.json",
+  "title": "Teams Phone Extensibility Provisioning Input",
+  "description": "Customer-approved input for creating or validating the Teams Resource Account, application association, ACS association, phone-number assignment, and incoming-call delivery configuration.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "tenantId",
+    "workloadMode",
+    "changeApproval",
+    "application",
+    "acs",
+    "resourceAccounts",
+    "eventGrid"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "tenantId": {
+      "$ref": "#/$defs/guid"
+    },
+    "changeApproval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "planId",
+        "status",
+        "approvedBy",
+        "approvedAtUtc",
+        "changeReference"
+      ],
+      "properties": {
+        "planId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "status": {
+          "const": "Approved"
+        },
+        "approvedBy": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "approvedAtUtc": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "changeReference": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "expiresAtUtc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "applicationId",
+        "displayName",
+        "applicationType"
+      ],
+      "properties": {
+        "applicationId": {
+          "$ref": "#/$defs/guid"
+        },
+        "displayName": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "applicationType": {
+          "enum": [
+            "CallAutomation",
+            "D365ContactCenter",
+            "ThirdPartyCCaaS"
+          ]
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "acs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "immutableResourceId",
+        "teamsExtensionAccessAssignment"
+      ],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        },
+        "immutableResourceId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "azureResourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subscriptionId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/guid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "teamsExtensionAccessAssignment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "apiVersion"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "ValidateOnly",
+                "CreateIfMissing"
+              ]
+            },
+            "apiVersion": {
+              "const": "2025-06-30"
+            }
+          }
+        }
+      }
+    },
+    "resourceAccounts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/resourceAccount"
+      }
+    },
+    "eventGrid": {
+      "$ref": "#/$defs/eventGrid"
+    },
+    "workloadMode": {
+      "enum": [
+        "ACS-Teams-Only",
+        "ACS-D365-Teams"
+      ],
+      "description": "Controls whether D365 binding is applicable during provisioning."
+    }
+  },
+  "$defs": {
+    "guid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "e164": {
+      "type": "string",
+      "pattern": "^\\+[1-9][0-9]{1,14}$"
+    },
+    "resourceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "userPrincipalName",
+        "displayName",
+        "applicationId",
+        "acsImmutableResourceId",
+        "phoneAssignment",
+        "license",
+        "operation"
+      ],
+      "properties": {
+        "userPrincipalName": {
+          "type": "string",
+          "format": "email"
+        },
+        "displayName": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "objectId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/guid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "applicationId": {
+          "$ref": "#/$defs/guid"
+        },
+        "acsImmutableResourceId": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "operation": {
+          "enum": [
+            "Create",
+            "Update",
+            "Reuse"
+          ]
+        },
+        "license": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "resourceAccountSku",
+            "assignmentMode"
+          ],
+          "properties": {
+            "resourceAccountSku": {
+              "const": "PHONESYSTEM_VIRTUALUSER"
+            },
+            "assignmentMode": {
+              "enum": [
+                "ValidateOnly",
+                "AssignIfMissing"
+              ]
+            },
+            "outboundCallingPlanSku": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "phoneAssignment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "phoneNumber",
+            "phoneNumberType",
+            "assignmentMode"
+          ],
+          "properties": {
+            "phoneNumber": {
+              "$ref": "#/$defs/e164"
+            },
+            "phoneNumberType": {
+              "enum": [
+                "DirectRouting",
+                "CallingPlan",
+                "OperatorConnect"
+              ]
+            },
+            "assignmentMode": {
+              "enum": [
+                "ValidateOnly",
+                "Assign"
+              ]
+            },
+            "emergencyLocationId": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/guid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "voiceRoutingPolicy": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "d365Binding": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "environmentUrl",
+            "phoneNumberRecordId",
+            "bindingMode"
+          ],
+          "properties": {
+            "environmentUrl": {
+              "type": "string",
+              "format": "uri"
+            },
+            "phoneNumberRecordId": {
+              "$ref": "#/$defs/guid"
+            },
+            "workstreamId": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/guid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "queueId": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/guid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bindingMode": {
+              "enum": [
+                "ValidateOnly",
+                "UpdateAfterTeamsValidation"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "eventGrid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deliveryMode",
+        "subscriptionMode",
+        "eventTypes",
+        "endpoint",
+        "validation"
+      ],
+      "properties": {
+        "deliveryMode": {
+          "enum": [
+            "EventGrid",
+            "DirectWebhook"
+          ]
+        },
+        "subscriptionMode": {
+          "enum": [
+            "ValidateExisting",
+            "CreateIfMissing",
+            "UpdateExisting"
+          ]
+        },
+        "subscriptionName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eventTypes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "contains": {
+            "const": "Microsoft.Communication.IncomingCall"
+          },
+          "items": {
+            "type": "string"
+          }
+        },
+        "endpoint": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url",
+            "endpointType"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://"
+            },
+            "endpointType": {
+              "enum": [
+                "WebHook",
+                "AzureFunction",
+                "EventHub",
+                "ServiceBusQueue",
+                "ServiceBusTopic"
+              ]
+            },
+            "deadLetterStorageResourceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "filters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "subjectBeginsWith": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "subjectEndsWith": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "advancedFilters": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "default": []
+            }
+          }
+        },
+        "retryPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxDeliveryAttempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            },
+            "eventTimeToLiveMinutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1440
+            }
+          }
+        },
+        "validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "requireEndpointHandshake",
+            "requireIncomingCallTest"
+          ],
+          "properties": {
+            "requireEndpointHandshake": {
+              "const": true
+            },
+            "requireIncomingCallTest": {
+              "const": true
+            },
+            "expectedHttpSuccessCodes": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 299
+              },
+              "default": [
+                200,
+                202
+              ]
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "deliveryMode": {
+                "const": "EventGrid"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "subscriptionName": {
+                "$ref": "#/$defs/nonEmptyString"
+              }
+            },
+            "required": [
+              "subscriptionName"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "workloadMode": {
+            "const": "ACS-Teams-Only"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "resourceAccounts": {
+            "items": {
+              "properties": {
+                "d365Binding": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

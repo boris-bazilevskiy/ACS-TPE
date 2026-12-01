@@ -1,0 +1,83 @@
+{
+  "schemaVersion": "1.0",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "changeApproval": {
+    "planId": "PLAN-2026-001",
+    "status": "Approved",
+    "approvedBy": "change.owner@contoso.com",
+    "approvedAtUtc": "2026-10-16T10:00:00Z",
+    "changeReference": "CHG0001234",
+    "expiresAtUtc": "2026-10-17T02:00:00Z"
+  },
+  "application": {
+    "applicationId": "33333333-3333-4333-8333-333333333333",
+    "displayName": "Contoso Call Automation",
+    "applicationType": "CallAutomation",
+    "owner": "voice-app-owner@contoso.com",
+    "notes": "Customer-owned server application used for TPE calls."
+  },
+  "acs": {
+    "endpoint": "https://contoso-acs.communication.azure.com",
+    "immutableResourceId": "44444444-4444-4444-8444-444444444444",
+    "azureResourceId": "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-acs-prod/providers/Microsoft.Communication/communicationServices/contoso-acs",
+    "subscriptionId": "22222222-2222-4222-8222-222222222222",
+    "teamsExtensionAccessAssignment": {
+      "mode": "CreateIfMissing",
+      "apiVersion": "2025-06-30"
+    }
+  },
+  "resourceAccounts": [
+    {
+      "userPrincipalName": "cc-ra-support@contoso.com",
+      "displayName": "Contact Center Support",
+      "objectId": null,
+      "applicationId": "33333333-3333-4333-8333-333333333333",
+      "acsImmutableResourceId": "44444444-4444-4444-8444-444444444444",
+      "operation": "Create",
+      "license": {
+        "resourceAccountSku": "PHONESYSTEM_VIRTUALUSER",
+        "assignmentMode": "AssignIfMissing",
+        "outboundCallingPlanSku": null
+      },
+      "phoneAssignment": {
+        "phoneNumber": "+12065550100",
+        "phoneNumberType": "DirectRouting",
+        "assignmentMode": "Assign",
+        "emergencyLocationId": null,
+        "voiceRoutingPolicy": "CCaaS-DirectRouting"
+      },
+      "d365Binding": null
+    }
+  ],
+  "eventGrid": {
+    "deliveryMode": "EventGrid",
+    "subscriptionMode": "ValidateExisting",
+    "subscriptionName": "tpe-incoming-call",
+    "eventTypes": [
+      "Microsoft.Communication.IncomingCall"
+    ],
+    "endpoint": {
+      "url": "https://contoso.example.com/api/incomingCall",
+      "endpointType": "WebHook",
+      "deadLetterStorageResourceId": null
+    },
+    "filters": {
+      "subjectBeginsWith": null,
+      "subjectEndsWith": null,
+      "advancedFilters": []
+    },
+    "retryPolicy": {
+      "maxDeliveryAttempts": 10,
+      "eventTimeToLiveMinutes": 1440
+    },
+    "validation": {
+      "requireEndpointHandshake": true,
+      "requireIncomingCallTest": true,
+      "expectedHttpSuccessCodes": [
+        200,
+        202
+      ]
+    }
+  },
+  "workloadMode": "ACS-Teams-Only"
+}
