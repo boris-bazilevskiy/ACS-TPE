@@ -43,10 +43,17 @@ function Invoke-FullAssessment {
     Write-Host 'Collecting D365 topology...'
     $d365 = Get-D365Topology -Config $Config -OutputPath $OutputPath
     $teams = Get-TeamsReadiness -Config $Config -OutputPath $OutputPath
-    Write-Host 'Building migration plan...'
-    $plan = New-MigrationPlan -Config $Config -OutputPath $OutputPath -D365Topology $d365 -TeamsReadiness $teams `
-        -Reconciliation $assessment.Reconciliation -DomainReadiness $assessment.DomainReadiness
-    Write-Host "Extended assessment and migration plan complete: $OutputPath"
+    # Assess = inventory and readiness only. Plan = the same, plus Migration-Plan.csv/.json.
+    $plan = $null
+    if ($Mode -eq 'Plan') {
+        Write-Host 'Building migration plan...'
+        $plan = New-MigrationPlan -Config $Config -OutputPath $OutputPath -D365Topology $d365 -TeamsReadiness $teams `
+            -Reconciliation $assessment.Reconciliation -DomainReadiness $assessment.DomainReadiness
+        Write-Host "Extended assessment and migration plan complete: $OutputPath"
+    }
+    else {
+        Write-Host "Assessment complete (mode Assess, no migration plan): $OutputPath"
+    }
     [pscustomobject]@{ Assessment = $assessment; D365Topology = $d365; TeamsReadiness = $teams; Plan = $plan; OutputPath = $OutputPath }
 }
 

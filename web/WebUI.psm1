@@ -24,6 +24,15 @@ function Read-JsonFile([string]$Path) {
     $raw | ConvertFrom-Json -AsHashtable
 }
 
+# Reads one value from a parsed JSON object. Evidence files can be partial or from older versions, and strict
+# mode throws on a missing property, so dashboard code reads optional fields through this helper.
+function Get-JsonValue($Object, [string]$Name) {
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [System.Collections.IDictionary]) { if ($Object.Contains($Name)) { return $Object[$Name] } else { return $null } }
+    $p = $Object.PSObject.Properties[$Name]
+    if ($p) { $p.Value } else { $null }
+}
+
 function Read-CsvFile([string]$Path) {
     if (!(Test-Path $Path)) { return $null }
     , @(Import-Csv $Path)
@@ -31,19 +40,40 @@ function Read-CsvFile([string]$Path) {
 
 #region Configs
 
+# Connection strings are parsed the same way as Parse-ACSConnectionString in MigrationToolkit.psm1:
+# split on ';', split each part on the first '=', and trim/case-fold the key name. Masking and restoring
+# use this parser so 'accesskey = …' or 'AccessKey=…' can never slip through unmasked.
+function Get-AcsAccessKey {
+    param([string]$ConnectionString)
+    foreach ($part in ([string]$ConnectionString).Split(';')) {
+        $kv = $part -split '=', 2
+        if ($kv.Count -eq 2 -and $kv[0].Trim().ToLowerInvariant() -eq 'accesskey') { return $kv[1].Trim() }
+    }
+    $null
+}
+
+function Set-AcsAccessKey {
+    # Returns the connection string with every accesskey part replaced by 'accesskey=<Value>'.
+    param([string]$ConnectionString, [string]$Value)
+    $parts = foreach ($part in ([string]$ConnectionString).Split(';')) {
+        $kv = $part -split '=', 2
+        if ($kv.Count -eq 2 -and $kv[0].Trim().ToLowerInvariant() -eq 'accesskey') { "accesskey=$Value" } else { $part }
+    }
+    $parts -join ';'
+}
+
 function Hide-ConfigSecret {
     param([System.Collections.IDictionary]$Config)
     $c = $Config | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
     if ($c.Contains('ACS') -and $c.ACS -and $c.ACS.Contains('ConnectionString') -and $c.ACS.ConnectionString) {
-        $c.ACS.ConnectionString = [regex]::Replace([string]$c.ACS.ConnectionString, '(?i)(accesskey=)[^;]*', {
-                param($m) if ($m.Value -match '(?i)accesskey=(REPLACE_ME)?$') { $m.Value } else { $m.Groups[1].Value + $script:SecretMask }
-            })
+        $key = Get-AcsAccessKey $c.ACS.ConnectionString
+        if ($key -and $key -ne 'REPLACE_ME') { $c.ACS.ConnectionString = Set-AcsAccessKey $c.ACS.ConnectionString $script:SecretMask }
     }
     $c
 }
 
 function Get-ConfigScenario([System.Collections.IDictionary]$Config) {
-    if ($Config.Contains('D365') -and $Config.D365 -and $Config.D365.Enabled) { 'ACS + D365 Contact Center → Teams' } else { 'ACS → Teams only' }
+    if (Get-JsonValue (Get-JsonValue $Config 'D365') 'Enabled') { 'ACS + D365 Contact Center → Teams' } else { 'ACS → Teams only' }
 }
 
 function Get-ConfigList {
@@ -60,8 +90,8 @@ function Get-ConfigList {
             [ordered]@{
                 name     = $_.Name
                 scenario = Get-ConfigScenario $c
-                tenantId = $c.TenantId
-                customer = if ($c.Contains('Assessment') -and $c.Assessment) { $c.Assessment.CustomerName } else { $null }
+                tenantId = Get-JsonValue $c 'TenantId'
+                customer = Get-JsonValue (Get-JsonValue $c 'Assessment') 'CustomerName'
                 modified = $_.LastWriteTimeUtc.ToString('o')
                 problems = @(Test-AssessmentConfigSafety $c)
             }
@@ -98,9 +128,10 @@ function Save-Config {
     if ($Name -like '*.sample.json' -or $Name -like 'tpe-provisioning-input*') { throw [ArgumentException]::new('Samples and provisioning input cannot be edited here.') }
     if (!(Test-Path $path)) { throw [ArgumentException]::new("Config not found: $Name") }
     $existing = Read-JsonFile $path
-    if ($Config.Contains('ACS') -and $Config.ACS -and ([string]$Config.ACS.ConnectionString).Contains($script:SecretMask)) {
-        $oldKey = [regex]::Match([string]$existing.ACS.ConnectionString, '(?i)accesskey=([^;]*)').Groups[1].Value
-        $Config.ACS.ConnectionString = ([string]$Config.ACS.ConnectionString).Replace($script:SecretMask, $oldKey)
+    if ($Config.Contains('ACS') -and $Config.ACS -and (Get-AcsAccessKey $Config.ACS.ConnectionString) -eq $script:SecretMask) {
+        $oldKey = if ($existing -and $existing.Contains('ACS') -and $existing.ACS) { Get-AcsAccessKey $existing.ACS.ConnectionString } else { $null }
+        if (!$oldKey -or $oldKey -eq 'REPLACE_ME') { throw [ArgumentException]::new('No stored access key to keep. Paste the ACS access key.') }
+        $Config.ACS.ConnectionString = Set-AcsAccessKey $Config.ACS.ConnectionString $oldKey
     }
     foreach ($s in 'Assessment', 'Migration', 'Porting') { if (!$Config.Contains($s) -or $null -eq $Config[$s]) { $Config[$s] = [ordered]@{} } }
     $Config.Assessment.ReadOnly = $true
@@ -117,14 +148,26 @@ function Save-Config {
 function Get-RunStatus {
     param([string]$RunPath)
     $s = Read-JsonFile (Join-Path $RunPath 'run-status.json')
-    if (!$s) {
-        # Runs started from the command line have no status file.
-        $done = Test-Path (Join-Path $RunPath 'Assessment-Summary.json')
+    if (!$s -or !$s.Contains('Status')) {
+        # Folders without a status file come from older command-line runs. Assessment-Summary.json is written
+        # part-way through, so a run counts as complete only when every later evidence file exists too.
+        $summary = Read-JsonFile (Join-Path $RunPath 'Assessment-Summary.json')
+        $expected = @('Assessment-Summary.json', 'Teams-Readiness-Status.csv', 'D365-Topology-Status.csv')
+        if ((Get-JsonValue $summary 'Mode') -ne 'Assess') { $expected += 'Migration-Plan.json' }
+        $done = @($expected | Where-Object { !(Test-Path (Join-Path $RunPath $_)) }).Count -eq 0
         return [ordered]@{ Status = $(if ($done) { 'Succeeded' } else { 'Incomplete' }); Source = 'CLI' }
     }
-    if ($s.Status -eq 'Running' -and $s.Pid) {
-        $p = Get-Process -Id ([int]$s.Pid) -ErrorAction SilentlyContinue
-        if (!$p -or $p.HasExited) { $s.Status = 'Interrupted' }
+    if ((Get-JsonValue $s 'Status') -eq 'Running') {
+        $runPid = Get-JsonValue $s 'Pid'
+        $startedAt = Get-JsonValue $s 'StartedAtUtc'
+        if ($runPid) {
+            $p = Get-Process -Id ([int]$runPid) -ErrorAction SilentlyContinue
+            if (!$p -or $p.HasExited) { $s.Status = 'Interrupted' }
+        }
+        elseif ($startedAt -and ([datetime]::UtcNow - ([datetime]$startedAt).ToUniversalTime()).TotalMinutes -gt 2) {
+            # Reserved by the web UI but the child process never reported in.
+            $s.Status = 'Interrupted'
+        }
     }
     $s
 }
@@ -141,9 +184,9 @@ function Get-RunList {
                 demo      = [bool]($st.Contains('Demo') -and $st.Demo)
                 config    = if ($st.Contains('ConfigName')) { $st.ConfigName } else { $null }
                 started   = if ($st.Contains('StartedAtUtc')) { $st.StartedAtUtc } else { $_.CreationTimeUtc.ToString('o') }
-                scenario  = if ($sum) { $sum.AssessmentScenario } else { $null }
-                numbers   = if ($sum) { [int]$sum.DirectOffer + [int]$sum.DirectRouting + [int]$sum.Unknown } else { $null }
-                blockers  = if ($sum) { $sum.Blockers } else { $null }
+                scenario  = Get-JsonValue $sum 'AssessmentScenario'
+                numbers   = if ($sum) { [int](Get-JsonValue $sum 'DirectOffer') + [int](Get-JsonValue $sum 'DirectRouting') + [int](Get-JsonValue $sum 'Unknown') } else { $null }
+                blockers  = Get-JsonValue $sum 'Blockers'
             }
         })
 }
@@ -168,8 +211,8 @@ function Get-RunDetail {
         porting        = Read-CsvFile (Join-Path $p 'DirectOffer-Porting-Package.csv')
         domainSteps    = if (Test-Path $steps) { Get-Content $steps -Raw } else { $null }
         safety         = [ordered]@{
-            readOnlyMarker         = if ($summary) { $summary.ReadOnly -eq $true } else { $null }
-            executionAllowedMarker = if ($plan) { $plan.ExecutionAllowed -eq $false } else { $null }
+            readOnlyMarker         = if ($summary) { (Get-JsonValue $summary 'ReadOnly') -eq $true } else { $null }
+            executionAllowedMarker = if ($plan) { (Get-JsonValue $plan 'ExecutionAllowed') -eq $false } else { $null }
         }
         files          = @(Get-ChildItem $p -File | Where-Object Name -NotIn 'run-status.json' | Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; size = $_.Length } })
     }
@@ -212,22 +255,48 @@ function Start-AssessmentRun {
     $cfg = Read-JsonFile $cfgPath
     $problems = @(Test-AssessmentConfigSafety $cfg)
     if ($problems.Count) { throw [ArgumentException]::new('Config is not ready: ' + ($problems -join ' ')) }
-    $running = @(Get-RunList $Root | Where-Object status -EQ 'Running')
-    if ($running.Count) { throw [ArgumentException]::new("Assessment $($running[0].id) is still running. Wait for it to finish.") }
+    # The web server handles requests on several threads. The check for a running assessment and the
+    # reservation of the new run must happen as one step, so they run under a process-wide named mutex.
+    $lock = [Threading.Mutex]::new($false, 'ACS-TPE-WebUI-StartRun')
+    $owned = $false
+    try {
+        try { $owned = $lock.WaitOne([TimeSpan]::FromSeconds(30)) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (!$owned) { throw [ArgumentException]::new('Another assessment is being started. Try again in a moment.') }
 
-    $id = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $out = Get-ToolkitPath $Root output $id
-    New-Item -ItemType Directory -Force $out | Out-Null
-    Hide-ConfigSecret $cfg | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $out 'config-used.json') -Encoding utf8
-    # Written before the child starts; from then on only the child updates the status file (with its PID).
-    [ordered]@{ RunId = $id; Status = 'Running'; Mode = $Mode; ConfigName = $ConfigName; StartedAtUtc = (Get-Date).ToUniversalTime().ToString('o'); Pid = $null } |
-        ConvertTo-Json | Set-Content (Join-Path $out 'run-status.json') -Encoding utf8
+        $running = @(Get-RunList $Root | Where-Object status -EQ 'Running')
+        if ($running.Count) { throw [ArgumentException]::new("Assessment $($running[0].id) is still running. Wait for it to finish.") }
+
+        $out = New-RunDirectory $Root (Get-Date -Format 'yyyyMMdd-HHmmss')
+        $id = Split-Path $out -Leaf
+        Hide-ConfigSecret $cfg | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $out 'config-used.json') -Encoding utf8
+        # Written before the child starts; from then on the child updates the status file (with its PID).
+        [ordered]@{ RunId = $id; Status = 'Running'; Mode = $Mode; ConfigName = $ConfigName; StartedAtUtc = (Get-Date).ToUniversalTime().ToString('o'); Pid = $null } |
+            ConvertTo-Json | Set-Content (Join-Path $out 'run-status.json') -Encoding utf8
+    }
+    finally {
+        if ($owned) { $lock.ReleaseMutex() }
+        $lock.Dispose()
+    }
     $runner = Join-Path $Root 'web/Start-AssessmentRun.ps1'
     $argList = @('-NoProfile', '-File', $runner, '-ConfigPath', $cfgPath, '-Mode', $Mode, '-OutputPath', $out, '-ConfigName', $ConfigName) |
         ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
     $null = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argList -WorkingDirectory $Root -PassThru `
         -RedirectStandardOutput (Join-Path $out 'run.log') -RedirectStandardError (Join-Path $out 'run.err.log')
     $id
+}
+
+function New-RunDirectory {
+    # Creates a new, empty run folder. If the name is taken (two runs in the same second), a -2, -3 …
+    # suffix is added. New-Item without -Force fails on an existing folder, so a folder is never reused.
+    param([string]$Root, [string]$BaseName)
+    for ($i = 1; $i -le 50; $i++) {
+        $name = if ($i -eq 1) { $BaseName } else { "$BaseName-$i" }
+        $path = Get-ToolkitPath $Root output $name
+        if (Test-Path $path) { continue }
+        try { New-Item -ItemType Directory -Path $path -ErrorAction Stop | Out-Null; return $path }
+        catch [IO.IOException] { continue }
+    }
+    throw "Could not create a unique run folder for $BaseName."
 }
 
 function Get-RunFile {
@@ -246,8 +315,8 @@ function ConvertFrom-RequestBody {
 
 function New-DemoRun {
     param([string]$Root)
-    $id = 'demo-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
-    $out = Get-ToolkitPath $Root output $id
+    $out = New-RunDirectory $Root ('demo-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $id = Split-Path $out -Leaf
     $exe = (Get-Process -Id $PID).Path
     $o = & $exe -NoProfile -File (Join-Path $Root 'tools/New-DemoAssessment.ps1') -OutputPath $out 2>&1
     if ($LASTEXITCODE) { throw "Demo generation failed: $($o -join "`n")" }

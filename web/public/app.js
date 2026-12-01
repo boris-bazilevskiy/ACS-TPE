@@ -5,15 +5,22 @@
 // is kept in sessionStorage for this tab and sent as a header on every API call.
 // ---------------------------------------------------------------------------------------------
 const TOKEN_KEY = 'acs-tpe-session-token';
-(function captureToken() {
+// Runs on load and on every fragment change, so pasting a new session link into an open tab
+// (for example after the server restarts) replaces the old token.
+function captureToken() {
   const m = location.hash.match(/token=([0-9a-f]+)/i);
   if (m) {
-    try { sessionStorage.setItem(TOKEN_KEY, m[1]); } catch (_) { window.__token = m[1]; }
+    try { sessionStorage.setItem(TOKEN_KEY, m[1]); } catch (_) { /* storage blocked */ }
+    window.__token = m[1];
     history.replaceState(null, '', location.pathname + '#/runs');
+    return true;
   }
-})();
+  return false;
+}
+captureToken();
 function token() {
-  try { return sessionStorage.getItem(TOKEN_KEY) || window.__token || ''; } catch (_) { return window.__token || ''; }
+  if (window.__token) return window.__token;
+  try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
 }
 
 async function api(path, opts = {}) {
@@ -73,14 +80,20 @@ function okBadge(ok, yes = 'OK', no = 'Check') {
   return el('span', { class: `badge ${ok ? 'ok' : 'bad'}` }, ok ? yes : no);
 }
 
-function table(columns, rows, { onRowClick, empty = 'No rows.' } = {}) {
+// rowHref: optional function returning a link for the row. The first cell becomes a real link (reachable
+// with Tab, opened with Enter), and clicking anywhere else on the row follows the same link.
+function table(columns, rows, { rowHref, empty = 'No rows.' } = {}) {
   if (!rows || !rows.length) return el('div', { class: 'empty card' }, empty);
   return el('div', { class: 'table-wrap' },
     el('table', {},
       el('thead', {}, el('tr', {}, columns.map(c => el('th', {}, c.label)))),
-      el('tbody', {}, rows.map(r => el('tr', { class: onRowClick ? 'clickable' : null, onclick: onRowClick ? () => onRowClick(r) : null },
-        columns.map(c => {
-          const v = c.render ? c.render(r) : r[c.key];
+      el('tbody', {}, rows.map(r => el('tr', {
+        class: rowHref ? 'clickable' : null,
+        onclick: rowHref ? ev => { if (!ev.target.closest('a, button')) location.hash = rowHref(r); } : null
+      },
+        columns.map((c, i) => {
+          let v = c.render ? c.render(r) : r[c.key];
+          if (rowHref && i === 0) v = el('a', { href: rowHref(r), class: 'row-link' }, v ?? '');
           return el('td', { class: c.cls ? (typeof c.cls === 'function' ? c.cls(r) : c.cls) : null }, v ?? '');
         }))))));
 }
@@ -134,7 +147,7 @@ async function route() {
     render(el('div', { class: 'callout bad' }, e.message));
   }
 }
-window.addEventListener('hashchange', () => { window.scrollTo(0, 0); route(); });
+window.addEventListener('hashchange', () => { const fresh = captureToken(); window.scrollTo(0, 0); route(); if (fresh) loadEnv(); });
 window.addEventListener('DOMContentLoaded', () => { route(); loadEnv(); });
 
 async function loadEnv() {
@@ -175,7 +188,7 @@ async function viewRuns() {
       { label: 'Numbers', key: 'numbers' },
       { label: 'Blockers', render: r => r.blockers === null || r.blockers === undefined ? '' : el('span', { class: `badge ${r.blockers ? 'bad' : 'ok'}` }, r.blockers) },
     ], runs, {
-      onRowClick: r => { location.hash = `#/runs/${encodeURIComponent(r.id)}`; },
+      rowHref: r => `#/runs/${encodeURIComponent(r.id)}`,
       empty: 'No assessments yet. Create a configuration and start one, or generate a demo run to explore the dashboard.'
     }));
 }
@@ -215,8 +228,20 @@ async function viewRun(id) {
   const plan = d.plan || {};
   const waves = plan.Waves || [];
   const ready = waves.filter(w => isTrue(w.Ready)).length;
-  const gates = plan.GlobalGates || {};
   const failedDatasets = [...(d.teamsStatus || []), ...(d.d365Status || [])].filter(x => x.Succeeded === 'False' || x.Status === 'Failed');
+  // Both status files must exist before collection can be called complete; a missing file is missing evidence.
+  const missingEvidence = [
+    !d.teamsStatus ? 'Teams-Readiness-Status.csv' : null,
+    !d.d365Status ? 'D365-Topology-Status.csv' : null,
+  ].filter(Boolean);
+  // Plan mode records the gates in Migration-Plan.json. Assess mode has no plan, so derive them from the evidence.
+  const gates = d.plan ? (plan.GlobalGates || {}) : {
+    TeamsReadinessComplete: d.teamsStatus ? !(d.teamsStatus.some(x => x.Succeeded === 'False' || x.Status === 'Failed')) : null,
+    D365TopologyStatus: !d.d365Status ? null
+      : d.d365Status.some(x => x.Status === 'NotApplicable') ? 'NotApplicable'
+        : d.d365Status.some(x => x.Succeeded === 'False' || x.Status === 'Failed') ? 'Incomplete' : 'Complete',
+    DomainReadiness: d.domains ? d.domains.every(x => x.DomainStatus === 'VerifiedExactDomain') : null,
+  };
 
   const head = el('div', { class: 'page-head' },
     el('div', {},
@@ -263,9 +288,14 @@ async function viewRun(id) {
           el('li', {}, 'Required SBC domains verified', okBadge(gates.DomainReadiness, 'Verified', 'Not verified')),
           el('li', {}, 'Teams Phone Resource Account SKU', d.license ? okBadge(d.license.SkuPresent, `${d.license.Available} available`, 'Missing') : okBadge(null)))),
       el('div', { class: 'card' }, el('h2', {}, 'Before approval'),
-        failedDatasets.length
-          ? el('div', { class: 'callout warn' }, el('strong', {}, `${failedDatasets.length} dataset(s) failed to collect. `), 'Missing evidence is not success; fix access and rerun.')
-          : el('div', { class: 'callout ok' }, 'All datasets collected.'),
+        status === 'Running'
+          ? el('div', { class: 'callout warn' }, el('strong', {}, 'Collection in progress. '), 'Results are not final until the run finishes.')
+          : missingEvidence.length
+            ? el('div', { class: 'callout bad' }, el('strong', {}, 'Collection evidence missing: '), `${missingEvidence.join(', ')}. The run did not finish collecting data; do not treat it as complete.`)
+            : failedDatasets.length
+              ? el('div', { class: 'callout warn' }, el('strong', {}, `${failedDatasets.length} dataset(s) failed to collect. `), 'Missing evidence is not success; fix access and rerun.')
+              : el('div', { class: 'callout ok' }, 'All datasets collected.'),
+        !d.plan && status !== 'Running' ? el('p', { class: 'muted' }, 'This run used Assess mode, so it has no migration plan. Run in Plan mode to build one.') : null,
         el('ul', {},
           el('li', {}, 'Resolve every blocker, rerun, and keep the original evidence. Never edit output files to manufacture readiness.'),
           el('li', {}, 'Send the customer actions tab to the domain/DNS owner.'),
@@ -277,7 +307,7 @@ async function viewRun(id) {
     { id: 'plan', label: 'Migration plan', count: waves.length, show: !!d.plan },
     { id: 'numbers', label: 'Number reconciliation', count: (d.reconciliation || []).length, show: !!d.reconciliation },
     { id: 'domains', label: 'Domains & SBC', count: (d.domains || []).length, show: !!d.domains },
-    { id: 'datasets', label: 'Data collection', count: failedDatasets.length ? `${failedDatasets.length} failed` : null, show: !!(d.teamsStatus || d.d365Status) },
+    { id: 'datasets', label: 'Data collection', count: failedDatasets.length ? `${failedDatasets.length} failed` : missingEvidence.length && d.summary ? 'missing' : null, show: !!(d.teamsStatus || d.d365Status || d.summary) },
     { id: 'actions', label: 'Customer actions', show: !!d.domainSteps },
     { id: 'porting', label: 'Direct Offer prep', count: (d.porting || []).length, show: !!d.porting },
     { id: 'log', label: 'Log', show: true },
@@ -401,7 +431,9 @@ function logView(id) {
       if (l.status === 'Running') pre.dataset.wasRunning = '1';
     } catch (e) { pollTimer = setTimeout(tick, 3000); }
   };
-  tick();
+  // The nodes are mounted by the caller after this returns, so the first poll must wait a tick;
+  // otherwise the "still on the page?" guard above stops polling before it starts.
+  pollTimer = setTimeout(tick, 0);
   return [pre, errBox];
 }
 
@@ -424,7 +456,7 @@ async function viewConfigs() {
       { label: 'Ready to run', render: r => r.problems.length ? el('span', { class: 'badge warn', title: r.problems.join('\n') }, `${r.problems.length} to fix`) : el('span', { class: 'badge ok' }, 'Ready') },
       { label: 'Modified', render: r => fmtDate(r.modified) },
     ], data.configs, {
-      onRowClick: r => { location.hash = `#/configs/${encodeURIComponent(r.name)}`; },
+      rowHref: r => `#/configs/${encodeURIComponent(r.name)}`,
       empty: 'No configurations yet. Create one from a scenario template.'
     }));
 }
@@ -463,7 +495,9 @@ async function viewConfig(name) {
   c.Assessment = c.Assessment || {}; c.ACS = c.ACS || {}; c.D365 = c.D365 || {}; c.Teams = c.Teams || {};
   c.Migration = c.Migration || {}; c.Auth = c.Auth || { Method: 'Interactive' };
   const cs = splitConnectionString(c.ACS.ConnectionString);
-  const keyStored = cs.accesskey === '********';
+  // Whether a real key is stored on disk. Updated after every save, so a blank field keeps the key
+  // that was just saved instead of falling back to the REPLACE_ME placeholder.
+  let keyStored = cs.accesskey === '********';
 
   // Field factory bound to a path in the config object.
   const fields = [];
@@ -520,7 +554,8 @@ async function viewConfig(name) {
     try {
       const r = await api(`/configs/${encodeURIComponent(name)}`, { method: 'PUT', body: c });
       toast('Saved.'); showProblems(r.problems); runBtn.disabled = !!r.problems.length;
-      accessKey.value = ''; accessKey.placeholder = splitConnectionString(r.config.ACS.ConnectionString).accesskey === '********' ? 'Stored — leave blank to keep' : 'Paste the ACS access key';
+      keyStored = splitConnectionString(r.config.ACS.ConnectionString).accesskey === '********';
+      accessKey.value = ''; accessKey.placeholder = keyStored ? 'Stored — leave blank to keep' : 'Paste the ACS access key';
     } catch (e) { toast(e.message, true); }
     saveBtn.disabled = false;
   } },

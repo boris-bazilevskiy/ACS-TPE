@@ -110,7 +110,9 @@ th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--bor
 th { background: var(--surface-2); font-weight: 600; color: var(--muted); font-size: 12px; position: sticky; top: 0; }
 tr:last-child td { border-bottom: none; }
 tbody tr.clickable { cursor: pointer; }
-tbody tr.clickable:hover { background: var(--surface-2); }
+tbody tr.clickable:hover, tbody tr.clickable:focus-within { background: var(--surface-2); }
+a.row-link { color: var(--accent); font-weight: 600; text-decoration: none; }
+a.row-link:hover, a.row-link:focus-visible { text-decoration: underline; }
 td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 td.blocker { color: var(--bad); }
 

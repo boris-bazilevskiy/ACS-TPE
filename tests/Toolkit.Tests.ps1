@@ -142,8 +142,118 @@ Describe 'Web UI helpers' {
         $null = Save-Config $tmpRoot $name $saved.config
         (Get-Content "$tmpRoot/config/$name" -Raw) | Should -Match 'accesskey=c2VjcmV0'
     }
+    It 'lists configs that are missing optional fields' {
+        $tmpRoot = Join-Path $TestDrive 'sparse'
+        New-Item -ItemType Directory "$tmpRoot/config", "$tmpRoot/output" -Force | Out-Null
+        '{"TenantId":"11111111-1111-1111-1111-111111111111","ACS":{"ConnectionString":"endpoint=https://x/;accesskey=a2V5"},"Assessment":{},"D365":{}}' | Set-Content "$tmpRoot/config/sparse.json"
+        $list = Get-ConfigList $tmpRoot
+        $list.configs.Count | Should -Be 1
+        $list.configs[0].customer | Should -BeNullOrEmpty
+        $list.configs[0].scenario | Should -Be 'ACS → Teams only'
+    }
     It 'refuses to overwrite samples or provisioning input' {
         { New-ConfigFromTemplate $root 'tpe-provisioning-input' 'config.sample.json' } | Should -Throw
+    }
+}
+
+Describe 'Access key masking (Copilot review)' {
+    BeforeAll {
+        function New-Kit {
+            $k = Join-Path $TestDrive ([guid]::NewGuid().Guid)
+            New-Item -ItemType Directory "$k/config", "$k/output" -Force | Out-Null
+            Copy-Item "$root/config/config.acs-teams-only.sample.json" "$k/config/"
+            $k
+        }
+    }
+    It 'masks a key written with spaces or different case and keeps it on save' {
+        $kit = New-Kit
+        $name = New-ConfigFromTemplate $kit 'ws' 'config.acs-teams-only.sample.json'
+        $raw = Get-Content "$kit/config/$name" -Raw | ConvertFrom-Json -AsHashtable
+        $raw.ACS.ConnectionString = 'endpoint=https://x/; AccessKey = c2VjcmV0'
+        $raw | ConvertTo-Json -Depth 20 | Set-Content "$kit/config/$name"
+        $shown = (Get-ConfigDetail $kit $name).config
+        $shown.ACS.ConnectionString | Should -Not -Match 'c2VjcmV0'
+        $shown.ACS.ConnectionString | Should -Match 'accesskey=\*{8}'
+        $null = Save-Config $kit $name $shown
+        (Get-Content "$kit/config/$name" -Raw | ConvertFrom-Json).ACS.ConnectionString | Should -Match 'accesskey=c2VjcmV0'
+    }
+    It 'refuses a masked key when no key is stored' {
+        $kit = New-Kit
+        $name = New-ConfigFromTemplate $kit 'nokey' 'config.acs-teams-only.sample.json'
+        $c = (Get-ConfigDetail $kit $name).config
+        $c.ACS.ConnectionString = 'endpoint=https://x/;accesskey=********'
+        { Save-Config $kit $name $c } | Should -Throw '*No stored access key*'
+    }
+}
+
+Describe 'Run status and reservation (Copilot review)' {
+    BeforeAll {
+        function New-Kit {
+            $k = Join-Path $TestDrive ([guid]::NewGuid().Guid)
+            New-Item -ItemType Directory "$k/config", "$k/output" -Force | Out-Null
+            $k
+        }
+    }
+    It 'gives runs started in the same second different folders' {
+        $kit = New-Kit
+        InModuleScope WebUI -Parameters @{ Kit = $kit } {
+            $a = New-RunDirectory $Kit '20260101-000000'
+            $b = New-RunDirectory $Kit '20260101-000000'
+            $a | Should -Not -Be $b
+            Split-Path $b -Leaf | Should -Be '20260101-000000-2'
+        }
+    }
+    It 'refuses to start while another run is running' {
+        $kit = New-Kit
+        $c = New-SafeConfig
+        $c | ConvertTo-Json -Depth 20 | Set-Content "$kit/config/c.json"
+        New-Item -ItemType Directory "$kit/output/busy" | Out-Null
+        @{ Status = 'Running'; Pid = $PID; StartedAtUtc = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json | Set-Content "$kit/output/busy/run-status.json"
+        { Start-AssessmentRun $kit 'c.json' 'Plan' } | Should -Throw '*still running*'
+    }
+    It 'marks a reserved run whose process never started as Interrupted' {
+        $kit = New-Kit
+        New-Item -ItemType Directory "$kit/output/stale" | Out-Null
+        @{ Status = 'Running'; Pid = $null; StartedAtUtc = (Get-Date).ToUniversalTime().AddMinutes(-10).ToString('o') } | ConvertTo-Json | Set-Content "$kit/output/stale/run-status.json"
+        (Get-RunList $kit | Where-Object id -EQ 'stale').status | Should -Be 'Interrupted'
+    }
+    It 'does not report an older CLI run with only a summary as Succeeded' {
+        $kit = New-Kit
+        New-Item -ItemType Directory "$kit/output/partial" | Out-Null
+        @{ Mode = 'Plan'; ReadOnly = $true } | ConvertTo-Json | Set-Content "$kit/output/partial/Assessment-Summary.json"
+        (Get-RunList $kit | Where-Object id -EQ 'partial').status | Should -Be 'Incomplete'
+        foreach ($f in 'Teams-Readiness-Status.csv', 'D365-Topology-Status.csv', 'Migration-Plan.json') { Set-Content "$kit/output/partial/$f" 'x' }
+        (Get-RunList $kit | Where-Object id -EQ 'partial').status | Should -Be 'Succeeded'
+    }
+    It 'records Failed in run-status.json when a CLI run fails' {
+        $cfgPath = Join-Path $TestDrive 'unsafe.json'
+        $c = New-SafeConfig; $c.Migration.AllowExecution = $true
+        $c | ConvertTo-Json -Depth 20 | Set-Content $cfgPath
+        $out = Join-Path $TestDrive 'cli-fail'
+        & (Get-Process -Id $PID).Path -NoProfile -File "$root/Invoke-MigrationAssessment.ps1" -ConfigPath $cfgPath -Mode Plan -OutputPath $out *> $null
+        $LASTEXITCODE | Should -Not -Be 0
+        $st = Get-Content "$out/run-status.json" -Raw | ConvertFrom-Json
+        $st.Status | Should -Be 'Failed'
+        $st.Error | Should -Match 'AllowExecution'
+    }
+}
+
+Describe 'Assess vs Plan mode (Copilot review)' {
+    BeforeEach {
+        Mock -ModuleName AssessmentRunner Invoke-ACSContactCenterAssessment { [pscustomobject]@{ Reconciliation = @(); DomainReadiness = @() } }
+        Mock -ModuleName AssessmentRunner Get-D365Topology { [pscustomobject]@{ Enabled = $false; Status = @() } }
+        Mock -ModuleName AssessmentRunner Get-TeamsReadiness { [pscustomobject]@{ Datasets = @{}; Status = @(); RALicenseCapacity = $null } }
+        Mock -ModuleName AssessmentRunner New-MigrationPlan { [pscustomobject]@{ ExecutionAllowed = $false } }
+    }
+    It 'does not build a migration plan in Assess mode' {
+        $r = Invoke-FullAssessment -Config (New-SafeConfig) -Mode Assess -OutputPath (Join-Path $TestDrive 'assess') -SkipConnect 6>$null
+        Should -Invoke New-MigrationPlan -ModuleName AssessmentRunner -Times 0 -Exactly
+        $r.Plan | Should -BeNullOrEmpty
+    }
+    It 'builds a migration plan in Plan mode' {
+        $r = Invoke-FullAssessment -Config (New-SafeConfig) -Mode Plan -OutputPath (Join-Path $TestDrive 'plan') -SkipConnect 6>$null
+        Should -Invoke New-MigrationPlan -ModuleName AssessmentRunner -Times 1 -Exactly
+        $r.Plan | Should -Not -BeNullOrEmpty
     }
 }
 

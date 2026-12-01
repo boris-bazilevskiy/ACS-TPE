@@ -10,7 +10,7 @@ Start here to assess ACS telephony, review migration readiness and optionally pr
 
 | Path | Purpose |
 |---|---|
-| `Invoke-MigrationAssessment.ps1` | Read-only assessment and migration-plan generation (`-Mode Assess` or `Plan`) |
+| `Invoke-MigrationAssessment.ps1` | Read-only assessment (`-Mode Assess`), or assessment plus migration plan (`-Mode Plan`) |
 | `Test-TpeProvisioningInput.ps1` | Validates a provisioning input file against the schema |
 | `Invoke-TeamsTpeProvisioning.ps1` | Previews or applies approved Teams Phone Extensibility provisioning |
 | `src/` | PowerShell modules used by the assessment: `MigrationToolkit`, `D365Topology`, `TeamsReadiness`, `MigrationPlan` |
@@ -92,12 +92,13 @@ Review the newest `output/<timestamp>/` folder:
 
 | File | Review |
 |---|---|
+| `run-status.json` | Run outcome. Confirm `Status = Succeeded`; `Failed` includes the error. |
 | `Assessment-Summary.json` | Overall result, blockers and read-only marker |
 | `Number-Reconciliation.csv` | Every number's source, target, conflicts and blockers |
 | `Domain-And-FQDN-Readiness.csv` | Direct Routing domains, SBC and gateway readiness |
 | `Teams-Readiness-Status.csv` | Teams collection health |
 | `D365-Topology-Status.csv` | D365 collection health, or NotApplicable in ACS-only mode |
-| `Migration-Plan.csv` and `Migration-Plan.json` | Proposed waves and blockers; confirm `ExecutionAllowed = false` |
+| `Migration-Plan.csv` and `Migration-Plan.json` | `-Mode Plan` only. Proposed waves and blockers; confirm `ExecutionAllowed = false` |
 | `DirectOffer-Porting-Package.csv` | Number-move **preparation only**, not a submitted request |
 | `Customer-Domain-Steps.md` | Microsoft 365 domain verification steps to send to the domain/DNS owner |
 
@@ -276,7 +277,7 @@ When the plan is approved, create and approve the provisioning input, then previ
 | `output/<run>/run.log`, `run.err.log` | Run output and errors |
 | `output/<run>/run-status.json` | Run status shown in the UI |
 
-Runs started from the command line also appear in the list. They have no log in the UI because their output went to the terminal.
+Runs started from the command line also appear in the list, with their real outcome from `run-status.json`. They have no log in the UI because their output went to the terminal. Folders from older toolkit versions have no status file; they show as *Succeeded* only when every expected evidence file exists, and as *Incomplete* otherwise.
 
 ### Security
 
