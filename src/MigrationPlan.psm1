@@ -2,14 +2,17 @@ Set-StrictMode -Version Latest
 
 function New-MigrationPlan {
     [CmdletBinding()]
-    param([hashtable]$Config, [string]$OutputPath, $D365Topology, $TeamsReadiness)
+    # Reconciliation and DomainReadiness can be passed as objects (preferred). When omitted they are read
+    # from the CSVs in OutputPath, which keeps the original file-based behaviour. Files are written only
+    # when OutputPath is supplied.
+    param([hashtable]$Config, [string]$OutputPath, $D365Topology, $TeamsReadiness, [object[]]$Reconciliation, [object[]]$DomainReadiness)
     $d365Enabled = [bool]$Config.D365.Enabled
     $scenario = if ($d365Enabled) { 'ACS-D365-Teams' } else { 'ACS-Teams-Only' }
-    $recon = Import-Csv (Join-Path $OutputPath 'Number-Reconciliation.csv')
-    $domain = Import-Csv (Join-Path $OutputPath 'Domain-And-FQDN-Readiness.csv')
+    $recon = if ($PSBoundParameters.ContainsKey('Reconciliation')) { @($Reconciliation) } else { @(Import-Csv (Join-Path $OutputPath 'Number-Reconciliation.csv')) }
+    $domain = if ($PSBoundParameters.ContainsKey('DomainReadiness')) { @($DomainReadiness) } else { @(Import-Csv (Join-Path $OutputPath 'Domain-And-FQDN-Readiness.csv')) }
     $assign = @{}
-    foreach ($a in $TeamsReadiness.Datasets.PhoneAssignments.Records) {
-        if ($a.TelephoneNumber) { $assign[$a.TelephoneNumber] = $a }
+    foreach ($a in @($TeamsReadiness.Datasets.PhoneAssignments.Records)) {
+        if ($a -and $a.TelephoneNumber) { $assign[('+' + ($a.TelephoneNumber -replace '[^0-9]', ''))] = $a }
     }
     $waves = @()
     $i = 0
@@ -42,7 +45,7 @@ function New-MigrationPlan {
             Ready                    = ($block.Count -eq 0)
         }
     }
-    $waves | Export-Csv (Join-Path $OutputPath 'Migration-Plan.csv') -NoTypeInformation -Encoding utf8BOM
+    if ($OutputPath) { $waves | Export-Csv (Join-Path $OutputPath 'Migration-Plan.csv') -NoTypeInformation -Encoding utf8BOM }
     $d365Complete = if (!$d365Enabled) { $null } else { @($D365Topology.Status | Where-Object Succeeded -EQ $false).Count -eq 0 }
     $plan = [ordered]@{
         SchemaVersion    = '1.1'
@@ -62,7 +65,7 @@ function New-MigrationPlan {
             DomainReadiness        = (@($domain | Where-Object DomainStatus -NE 'VerifiedExactDomain').Count -eq 0)
         }
     }
-    $plan | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $OutputPath 'Migration-Plan.json') -Encoding utf8
+    if ($OutputPath) { $plan | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $OutputPath 'Migration-Plan.json') -Encoding utf8 }
     return [pscustomobject]$plan
 }
 

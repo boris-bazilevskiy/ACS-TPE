@@ -18,7 +18,10 @@ Start here to assess ACS telephony, review migration readiness and optionally pr
 | `templates/` | Provisioning input samples plus plan, porting, approval and customer-action templates |
 | `schema/` | JSON Schema for the provisioning input; see [schema/README.md](schema/README.md) and [schema/AUTHORITY.md](schema/AUTHORITY.md) |
 | `output/` | Timestamped assessment evidence (`output/<timestamp>/`) |
-| `tests/` | Offline test for ACS-to-Teams-only reconciliation |
+| `src/AssessmentRunner.psm1` | Orchestrates the full read-only assessment; shared by the CLI and the web UI |
+| `web/` | Optional local web UI (`Start-WebUI.ps1`) for configs, assessments and the results dashboard |
+| `tools/New-DemoAssessment.ps1` | Generates a demo run from synthetic data, with no tenant or network access |
+| `tests/` | Offline Pester tests (`Invoke-Pester ./tests`) and the ACS-to-Teams-only reconciliation test |
 
 ## 1. Choose a scenario
 
@@ -59,6 +62,22 @@ Install-Module Az.EventGrid -Scope CurrentUser # When Event Grid is used
 Get-Module Microsoft.Graph, MicrosoftTeams, Az.Accounts, Az.EventGrid -ListAvailable |
   Select-Object Name, Version
 ```
+
+### Optional: local web UI
+
+Instead of editing JSON and reading CSVs by hand, you can run steps 4 and the review in a local browser UI. It uses the same scripts and writes the same `output/<run>/` evidence.
+
+```powershell
+Install-Module Pode -Scope CurrentUser
+./web/Start-WebUI.ps1            # opens http://127.0.0.1:8743/#token=… in your browser
+```
+
+- **Local only:** listens on `127.0.0.1`, checks the `Host` header and requires the per-session token from the printed link. Stop it with Ctrl+C.
+- **Configurations:** create from a scenario template and edit in a form. Read-only safety flags are locked on every save. The ACS access key is stored only in `config/<name>.json` and is never sent back to the browser.
+- **Assessments:** each run starts a separate `pwsh` process with a live log. Set `Auth.Method` in the config to `Interactive` (browser sign-in), `DeviceCode` (code shown in the run log) or `Certificate` (app-only: `Auth.ClientId`, `Auth.CertificateThumbprint`).
+- **Dashboard:** safety markers, global gates, migration plan with Ready/Blocked filters, number reconciliation, domains and SBCs, dataset health, customer domain actions, Direct Offer preparation and file downloads.
+- **Generate demo run:** explore the dashboard with synthetic data and no sign-in.
+- **Provisioning is not available in the UI.** Use the approved-input process in step 5.
 
 ## 4. Run read-only assessment
 
@@ -134,7 +153,9 @@ Outputs are written **next to the input**, normally `config/`:
 - `Teams-TPE-Provisioning-Result.csv`
 - `Teams-TPE-Provisioning-Audit.json`
 
-**Validation caveat:** The v9 helper validates JSON parsing and JSON Schema when `Test-Json` is available, not live number ownership or all business conditions. `-Execute -WhatIf` may record `Executed=True` even though writes were suppressed. Always inspect live state.
+**Validation caveat:** The helper validates JSON parsing and JSON Schema when `Test-Json` is available, not live number ownership or all business conditions. Always inspect live state.
+
+**Result recording:** Each tenant-changing step is recorded with its real outcome (`Done`, `WhatIf`, `Preview`, `Declined` or `Skipped`) in the result CSV `Actions` column and the audit JSON `Actions` list. `Executed` is `True` only when at least one step actually ran, and `RunMode` shows `Preview`, `WhatIf` or `Execute`. Evidence files are written in every mode, including `-WhatIf`.
 
 ## 6. Validate and close
 

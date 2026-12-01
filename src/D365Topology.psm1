@@ -29,9 +29,10 @@ function Invoke-DvSafe([string]$Base, [string]$Relative, [hashtable]$Headers, [s
 function Get-D365Topology {
     [CmdletBinding()]
     param([hashtable]$Config, [string]$OutputPath)
+    # OutputPath is optional: when omitted nothing is written and the result object is returned only.
     if (!$Config.D365.Enabled) {
         $status = @([pscustomobject]@{ Dataset = 'D365Topology'; Status = 'NotApplicable'; Succeeded = $null; RecordCount = 0; Error = $null })
-        $status | Export-Csv (Join-Path $OutputPath 'D365-Topology-Status.csv') -NoTypeInformation -Encoding utf8BOM
+        if ($OutputPath) { $status | Export-Csv (Join-Path $OutputPath 'D365-Topology-Status.csv') -NoTypeInformation -Encoding utf8BOM }
         return [pscustomobject]@{ Enabled = $false; Status = $status; Datasets = @{}; Reason = 'D365 disabled by configuration' }
     }
     $url = $Config.D365.EnvironmentUrl.TrimEnd('/')
@@ -52,13 +53,15 @@ function Get-D365Topology {
     )
     $results = @{}
     foreach ($s in $sets) { $results[$s.N] = Invoke-DvSafe $b $s.Q $h $s.N }
-    foreach ($k in $results.Keys) {
-        $results[$k].Records | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $OutputPath "D365-$k.json") -Encoding utf8
-    }
     $status = foreach ($k in $results.Keys) {
-        [pscustomobject]@{ Dataset = $k; Succeeded = $results[$k].Succeeded; RecordCount = $results[$k].Records.Count; Error = $results[$k].Error }
+        [pscustomobject]@{ Dataset = $k; Status = $(if ($results[$k].Succeeded) { 'Succeeded' } else { 'Failed' }); Succeeded = $results[$k].Succeeded; RecordCount = $results[$k].Records.Count; Error = $results[$k].Error }
     }
-    $status | Export-Csv (Join-Path $OutputPath 'D365-Topology-Status.csv') -NoTypeInformation -Encoding utf8BOM
+    if ($OutputPath) {
+        foreach ($k in $results.Keys) {
+            ConvertTo-Json -InputObject @($results[$k].Records) -Depth 20 | Set-Content (Join-Path $OutputPath "D365-$k.json") -Encoding utf8
+        }
+        $status | Export-Csv (Join-Path $OutputPath 'D365-Topology-Status.csv') -NoTypeInformation -Encoding utf8BOM
+    }
     [pscustomobject]@{ Enabled = $true; Datasets = $results; Status = $status }
 }
 
