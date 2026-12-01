@@ -82,6 +82,13 @@ function okBadge(ok, yes = 'OK', no = 'Check') {
 
 // rowHref: optional function returning a link for the row. The first cell becomes a real link (reachable
 // with Tab, opened with Enter), and clicking anywhere else on the row follows the same link.
+// Readiness verdicts from Readiness-Report.json and License-Readiness-Summary.json.
+function verdictBadge(v) {
+  if (!v) return el('span', { class: 'badge' }, 'n/a');
+  const cls = { 'Ready': 'ok', 'Manual validation required': 'warn', 'Action required': 'bad', 'Additional licenses required': 'bad', 'Not assessed': '' }[v] ?? '';
+  return el('span', { class: `badge ${cls}` }, v);
+}
+
 function table(columns, rows, { rowHref, empty = 'No rows.' } = {}) {
   if (!rows || !rows.length) return el('div', { class: 'empty card' }, empty);
   return el('div', { class: 'table-wrap' },
@@ -115,7 +122,8 @@ function markdown(text) {
   for (const line of (text || '').split(/\r?\n/)) {
     let m;
     if ((m = line.match(/^(#{1,3})\s+(.*)/))) { list = null; out.append(el(`h${m[1].length}`, {}, m[2])); }
-    else if ((m = line.match(/^\d+\.\s+(.*)/))) { if (!list) { list = el('ol'); out.append(list); } list.append(el('li', {}, m[1])); }
+    else if ((m = line.match(/^\d+\.\s+(.*)/))) { if (!list || list.tagName !== 'OL') { list = el('ol'); out.append(list); } list.append(el('li', {}, m[1])); }
+    else if ((m = line.match(/^[-*]\s+(.*)/))) { if (!list || list.tagName !== 'UL') { list = el('ul'); out.append(list); } list.append(el('li', {}, m[1])); }
     else if (line.trim()) { list = null; out.append(el('p', {}, line)); }
     else list = null;
   }
@@ -186,6 +194,7 @@ async function viewRuns() {
       { label: 'Scenario', key: 'scenario' },
       { label: 'Config', key: 'config' },
       { label: 'Numbers', key: 'numbers' },
+      { label: 'Readiness', render: r => r.verdict ? verdictBadge(r.verdict) : '' },
       { label: 'Blockers', render: r => r.blockers === null || r.blockers === undefined ? '' : el('span', { class: `badge ${r.blockers ? 'bad' : 'ok'}` }, r.blockers) },
     ], runs, {
       rowHref: r => `#/runs/${encodeURIComponent(r.id)}`,
@@ -194,11 +203,26 @@ async function viewRuns() {
 }
 
 function startDialog(configs) {
-  const usable = configs.filter(c => !c.problems.length);
   if (!configs.length) { toast('Create a configuration first.', true); location.hash = '#/configs'; return; }
-  const sel = el('select', { id: 'cfg' }, configs.map(c => el('option', { value: c.name, disabled: c.problems.length ? true : null }, `${c.name} — ${c.customer || c.tenantId || ''}${c.problems.length ? ' (incomplete)' : ''}`)));
-  const mode = el('select', { id: 'mode' }, el('option', { value: 'Plan' }, 'Plan — assessment + migration plan'), el('option', { value: 'Assess' }, 'Assess — assessment only'));
-  const go = el('button', { class: 'primary', type: 'submit', disabled: usable.length ? null : true }, 'Start');
+  const problemsFor = (c, m) => m === 'Licensing' ? c.licensingProblems : c.problems;
+  const sel = el('select', { id: 'cfg' });
+  const mode = el('select', { id: 'mode' },
+    el('option', { value: 'Plan' }, 'Plan — assessment, licensing and migration plan'),
+    el('option', { value: 'Assess' }, 'Assess — assessment and licensing, no plan'),
+    el('option', { value: 'Licensing' }, 'Licensing only — no ACS details needed'));
+  const go = el('button', { class: 'primary', type: 'submit' }, 'Start');
+  // Which configs can run depends on the mode: licensing-only runs do not need ACS details.
+  function refresh() {
+    const keep = sel.value;
+    sel.replaceChildren(...configs.map(c => {
+      const bad = problemsFor(c, mode.value).length;
+      return el('option', { value: c.name, disabled: bad ? true : null }, `${c.name} — ${c.customer || c.tenantId || ''}${bad ? ' (incomplete for this mode)' : ''}`);
+    }));
+    const ok = configs.filter(c => !problemsFor(c, mode.value).length);
+    sel.value = ok.find(c => c.name === keep) ? keep : (ok[0] ? ok[0].name : '');
+    go.disabled = !ok.length;
+  }
+  mode.addEventListener('change', refresh);
   const dlg = el('dialog', {},
     el('form', { method: 'dialog', onsubmit: async ev => {
       ev.preventDefault(); go.disabled = true;
@@ -208,18 +232,18 @@ function startDialog(configs) {
       } catch (e) { toast(e.message, true); go.disabled = false; }
     } },
       el('h2', {}, 'Start assessment'),
-      el('div', { class: 'field' }, el('label', { for: 'cfg' }, 'Configuration'), sel),
       el('div', { class: 'field' }, el('label', { for: 'mode' }, 'Mode'), mode),
+      el('div', { class: 'field' }, el('label', { for: 'cfg' }, 'Configuration'), sel),
       el('p', { class: 'muted' }, 'Sign-in uses the method set in the configuration. With Interactive, a browser window opens for each service; with Device code, the code appears in the run log.'),
       el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'), go)));
-  if (usable.length) sel.value = usable[0].name;
+  refresh();
   document.body.append(dlg); dlg.showModal();
 }
 
 // ---------------------------------------------------------------------------------------------
 // Assessment detail
 // ---------------------------------------------------------------------------------------------
-let currentTab = 'plan';
+let currentTab = 'report';
 
 async function viewRun(id) {
   const d = await api(`/runs/${encodeURIComponent(id)}`);
@@ -248,6 +272,7 @@ async function viewRun(id) {
       el('div', { class: 'actions' }, el('a', { href: '#/runs' }, '← Assessments')),
       el('h1', { class: 'mono' }, id),
       el('div', { class: 'sub actions' }, statusBadge(status),
+        d.report ? verdictBadge(d.report.OverallVerdict) : null,
         d.run.Demo ? el('span', { class: 'badge info' }, 'Demo data') : null,
         s.AssessmentScenario ? el('span', { class: 'badge' }, s.AssessmentScenario) : null,
         d.run.ConfigName ? el('span', { class: 'muted' }, `config: ${d.run.ConfigName}`) : null,
@@ -267,9 +292,27 @@ async function viewRun(id) {
     nodes.push(el('div', { class: 'callout bad' }, el('strong', {}, 'Stop: safety marker problem.'), el('ul', {}, safetyIssues.map(t => el('li', {}, t)))));
   }
 
+  const lic = d.licensing;
+  const kpi = (label, value, cls) => el('div', { class: `kpi ${cls || ''}` }, el('div', { class: 'label' }, label), el('div', { class: 'value' }, value ?? '–'));
+  if (d.report) {
+    nodes.push(el('div', { class: 'card readiness' },
+      el('div', { class: 'readiness-head' }, el('h2', {}, 'Readiness'), verdictBadge(d.report.OverallVerdict)),
+      el('ul', { class: 'gates' }, (d.report.Sections || []).map(x =>
+        el('li', {}, el('div', {}, el('strong', {}, x.Area), el('div', { class: 'muted' }, x.Detail)), verdictBadge(x.Status))))));
+  }
+  if (lic && !d.summary) {
+    // Licensing-only run: show the licensing figures as the headline tiles.
+    nodes.push(el('div', { class: 'kpis' },
+      kpi('Phone System seats free', lic.PhoneSkuUnassignedSeats),
+      kpi('Resource account seats free', lic.ResourceSkuUnassignedSeats),
+      kpi('New resource accounts', lic.AdditionalResourceAccounts),
+      kpi('Resource seats to acquire', lic.AdditionalResourceSeats, lic.AdditionalResourceSeats ? 'bad' : 'ok'),
+      kpi('Teams resource accounts', lic.TeamsResourceInstances),
+      kpi('Missing resource license', lic.MatchedResourceInstancesMissingLicense, lic.MatchedResourceInstancesMissingLicense ? 'bad' : '')));
+  }
+
   if (d.summary) {
     const total = (s.DirectOffer || 0) + (s.DirectRouting || 0) + (s.Unknown || 0);
-    const kpi = (label, value, cls) => el('div', { class: `kpi ${cls || ''}` }, el('div', { class: 'label' }, label), el('div', { class: 'value' }, value ?? '–'));
     nodes.push(el('div', { class: 'kpis' },
       kpi('Numbers', total),
       kpi('ACS Direct Offer', s.DirectOffer),
@@ -286,7 +329,8 @@ async function viewRun(id) {
           el('li', {}, 'Teams readiness collected', okBadge(gates.TeamsReadinessComplete, 'Complete', 'Incomplete')),
           el('li', {}, 'D365 topology', el('span', { class: `badge ${gates.D365TopologyStatus === 'Complete' ? 'ok' : gates.D365TopologyStatus === 'NotApplicable' ? '' : 'bad'}` }, gates.D365TopologyStatus || 'n/a')),
           el('li', {}, 'Required SBC domains verified', okBadge(gates.DomainReadiness, 'Verified', 'Not verified')),
-          el('li', {}, 'Teams Phone Resource Account SKU', d.license ? okBadge(d.license.SkuPresent, `${d.license.Available} available`, 'Missing') : okBadge(null)))),
+          el('li', {}, 'Teams Phone Resource Account SKU', d.license ? okBadge(d.license.SkuPresent, `${d.license.Available} available`, 'Missing') : okBadge(null)),
+          el('li', {}, 'License readiness', lic ? verdictBadge(lic.OverallVerdict) : el('span', { class: 'badge' }, 'Not assessed')))),
       el('div', { class: 'card' }, el('h2', {}, 'Before approval'),
         status === 'Running'
           ? el('div', { class: 'callout warn' }, el('strong', {}, 'Collection in progress. '), 'Results are not final until the run finishes.')
@@ -304,11 +348,13 @@ async function viewRun(id) {
 
   // Tabs
   const tabs = [
+    { id: 'report', label: 'Readiness report', show: !!d.reportMarkdown },
     { id: 'plan', label: 'Migration plan', count: waves.length, show: !!d.plan },
     { id: 'numbers', label: 'Number reconciliation', count: (d.reconciliation || []).length, show: !!d.reconciliation },
     { id: 'domains', label: 'Domains & SBC', count: (d.domains || []).length, show: !!d.domains },
     { id: 'datasets', label: 'Data collection', count: failedDatasets.length ? `${failedDatasets.length} failed` : missingEvidence.length && d.summary ? 'missing' : null, show: !!(d.teamsStatus || d.d365Status || d.summary) },
     { id: 'actions', label: 'Customer actions', show: !!d.domainSteps },
+    { id: 'licensing', label: 'Licensing', count: lic && lic.OverallVerdict !== 'Ready' ? (d.licenseFindings || []).filter(f => f.Status !== 'Ready').length : null, show: !!lic },
     { id: 'porting', label: 'Direct Offer prep', count: (d.porting || []).length, show: !!d.porting },
     { id: 'log', label: 'Log', show: true },
     { id: 'files', label: 'Files', count: d.files.length, show: true },
@@ -326,6 +372,13 @@ async function viewRun(id) {
 
   function showTab() {
     const views = {
+      report: () => el('div', { class: 'card' },
+        el('div', { class: 'toolbar' },
+          el('button', { onclick: () => download(id, 'Readiness-Report.md') }, 'Download .md'),
+          el('button', { onclick: () => download(id, 'Readiness-Report.json') }, 'Download .json'),
+          el('span', { class: 'muted' }, 'One consolidated view of every area this run covered.')),
+        markdown(d.reportMarkdown)),
+      licensing: () => licensingView(id, lic, d.licenseFindings, d.skuInventory),
       plan: () => planView(waves),
       numbers: () => table([
         { label: 'Number', key: 'PhoneNumber', cls: 'mono' },
@@ -373,7 +426,7 @@ async function viewRun(id) {
     const check = async () => {
       try {
         const l = await api(`/runs/${encodeURIComponent(id)}/log?offset=0`);
-        if (l.status !== 'Running') { currentTab = 'plan'; toast(`Run ${l.status.toLowerCase()}.`, l.status !== 'Succeeded'); route(); return; }
+        if (l.status !== 'Running') { currentTab = 'report'; toast(`Run ${l.status.toLowerCase()}.`, l.status !== 'Succeeded'); route(); return; }
       } catch (_) { /* keep polling */ }
       pollTimer = setTimeout(check, 3000);
     };
@@ -388,6 +441,45 @@ function datasetTable(rows) {
     { label: 'Records', key: 'RecordCount' },
     { label: 'Error', key: 'Error', cls: 'blocker' },
   ], rows, { empty: 'Not collected.' });
+}
+
+function licensingView(id, lic, findings, skus) {
+  const metric = (label, value, hint) => el('li', {}, el('div', {}, label, hint ? el('div', { class: 'muted' }, hint) : null), el('strong', {}, value ?? 'n/a'));
+  const scan = v => !v ? 'n/a' : v === 'Complete' ? el('span', { class: 'badge ok' }, 'Complete') : el('span', { class: `badge ${v === 'Skipped' ? '' : 'warn'}`, title: v }, v.startsWith('Unavailable') ? 'Unavailable' : v);
+  const src = { MigrationPlan: 'From the migration plan', Config: 'From the configuration', NotSpecified: 'Not specified' }[lic.AdditionalResourceAccountsSource] || '';
+  return [
+    el('div', { class: 'grid two' },
+      el('div', { class: 'card' },
+        el('div', { class: 'readiness-head' }, el('h2', {}, 'License readiness'), verdictBadge(lic.OverallVerdict)),
+        el('ul', { class: 'gates' },
+          el('li', {}, 'SKU inventory', scan(lic.SkuScan)),
+          el('li', {}, 'User license scan', scan(lic.UserScan)),
+          el('li', {}, 'Teams resource account scan', scan(lic.TeamsScan)))),
+      el('div', { class: 'card' }, el('h2', {}, 'Capacity'),
+        el('ul', { class: 'gates' },
+          metric('Phone System seats (free / purchased)', `${lic.PhoneSkuUnassignedSeats} / ${lic.PhoneSkuPurchasedSeats}`),
+          metric('Resource account seats (free / purchased)', `${lic.ResourceSkuUnassignedSeats} / ${lic.ResourceSkuPurchasedSeats}`),
+          metric('New Phone System users', lic.AdditionalPhoneUsers, `Phone seats to acquire: ${lic.IndicativeAdditionalPhoneSeats}`),
+          metric('New resource accounts', lic.AdditionalResourceAccounts, `${src}. Resource seats to acquire: ${lic.AdditionalResourceSeats}`)))),
+    el('h3', { class: 'section-title' }, 'Findings'),
+    table([
+      { label: 'Area', key: 'Area' },
+      { label: 'Status', render: r => verdictBadge(r.Status) },
+      { label: 'Detail', key: 'Detail' },
+    ], findings, { empty: 'No findings.' }),
+    el('h3', { class: 'section-title' }, 'Subscribed SKUs'),
+    table([
+      { label: 'SKU', key: 'SkuPartNumber', cls: 'mono' },
+      { label: 'Phone System', render: r => isTrue(r.PhoneSystemIncluded) ? '✓' : '' },
+      { label: 'Teams', render: r => isTrue(r.TeamsIncluded) ? '✓' : '' },
+      { label: 'Resource account', render: r => isTrue(r.ResourceAccountLicense) ? '✓' : '' },
+      { label: 'Enabled', key: 'EnabledSeats' },
+      { label: 'Consumed', key: 'ConsumedSeats' },
+      { label: 'Free', key: 'UnassignedSeats' },
+      { label: 'Status', render: r => el('span', { class: `badge ${r.CapabilityStatus === 'Enabled' ? 'ok' : 'warn'}` }, r.CapabilityStatus) },
+    ], skus, { empty: 'No SKU inventory.' }),
+    el('p', { class: 'muted' }, 'Indicative, read-only capacity. Spare seats may not suit every user; this is not a purchase recommendation. No user roster is stored.'),
+  ];
 }
 
 function planView(waves) {
@@ -406,6 +498,7 @@ function planView(waves) {
       { label: 'Target Resource Account', key: 'TargetResourceAccountUPN', cls: 'mono' },
       { label: 'Cutover', key: 'CutoverStrategy' },
       { label: 'D365', render: r => el('span', { class: `badge ${r.D365Status === 'Present' ? 'ok' : r.D365Status === 'Missing' ? 'bad' : ''}` }, r.D365Status) },
+      { label: 'RA license', render: r => r.ResourceAccountLicense ? el('span', { class: `badge ${['Licensed', 'Seat available'].includes(r.ResourceAccountLicense) ? 'ok' : r.ResourceAccountLicense === 'Not verified' ? 'warn' : 'bad'}`, title: isTrue(r.ResourceAccountExists) ? 'Resource Account already exists' : 'New Resource Account' }, r.ResourceAccountLicense) : '' },
       { label: 'Ready', render: r => okBadge(isTrue(r.Ready), 'Ready', 'Blocked') },
       { label: 'Blockers', key: 'Blockers', cls: 'blocker' },
     ], rows, { empty: 'No plan rows match.' }));
@@ -427,7 +520,7 @@ function logView(id) {
       errBox.replaceChildren(...(l.errors && l.errors.trim() ? [el('h3', {}, 'Errors'), el('pre', { class: 'log' }, l.errors)] : []));
       if (l.status === 'Running') pollTimer = setTimeout(tick, 1500);
       else if (offset === 0 && !l.text) pre.textContent = 'No log for this run (runs started from the command line write to the terminal).';
-      else if (pre.dataset.wasRunning) { toast(`Run ${l.status.toLowerCase()}.`, l.status !== 'Succeeded'); currentTab = 'plan'; route(); }
+      else if (pre.dataset.wasRunning) { toast(`Run ${l.status.toLowerCase()}.`, l.status !== 'Succeeded'); currentTab = 'report'; route(); }
       if (l.status === 'Running') pre.dataset.wasRunning = '1';
     } catch (e) { pollTimer = setTimeout(tick, 3000); }
   };
@@ -494,6 +587,8 @@ async function viewConfig(name) {
   const c = d.config;
   c.Assessment = c.Assessment || {}; c.ACS = c.ACS || {}; c.D365 = c.D365 || {}; c.Teams = c.Teams || {};
   c.Migration = c.Migration || {}; c.Auth = c.Auth || { Method: 'Interactive' };
+  c.Licensing = c.Licensing || { Enabled: true, AdditionalPhoneUsers: 0, AdditionalResourceAccounts: null, ScanUsers: true, ScanResourceAccounts: true };
+  for (const k of ['Enabled', 'ScanUsers', 'ScanResourceAccounts']) if (c.Licensing[k] === undefined) c.Licensing[k] = true;
   const cs = splitConnectionString(c.ACS.ConnectionString);
   // Whether a real key is stored on disk. Updated after every save, so a blank field keeps the key
   // that was just saved instead of falling back to the REPLACE_ME placeholder.
@@ -507,10 +602,11 @@ async function viewConfig(name) {
     fields.push(() => { const v = input.value.trim(); obj[key] = opts.type === 'number' ? (v === '' ? null : Number(v)) : (v === '' && opts.nullIfEmpty ? null : v); });
     return el('div', { class: `field ${opts.wide ? 'wide' : ''}` }, el('label', { for: id }, label), input, opts.hint ? el('div', { class: 'hint' }, opts.hint) : null);
   }
-  function check(label, obj, key, onchange) {
+  function check(label, obj, key, onchange, hint) {
     const input = el('input', { type: 'checkbox', checked: !!obj[key], onchange });
     fields.push(() => { obj[key] = input.checked; });
-    return el('label', { class: 'check' }, input, label);
+    const box = el('label', { class: 'check' }, input, label);
+    return hint ? el('div', { class: 'field' }, box, el('div', { class: 'hint' }, hint)) : box;
   }
 
   const endpoint = el('input', { id: 'acs-ep', type: 'url', value: cs.endpoint, placeholder: 'https://<resource>.communication.azure.com/' });
@@ -538,11 +634,14 @@ async function viewConfig(name) {
   showProblems(d.problems);
 
   const saveBtn = el('button', { class: 'primary', type: 'submit' }, 'Save');
-  const runBtn = el('button', { type: 'button', disabled: d.problems.length ? true : null, onclick: async () => {
-    runBtn.disabled = true;
-    try { const { id } = await api('/runs', { method: 'POST', body: { config: name, mode: 'Plan' } }); location.hash = `#/runs/${id}`; }
-    catch (e) { toast(e.message, true); runBtn.disabled = false; }
-  } }, 'Run assessment');
+  const startRun = async (btn, mode) => {
+    btn.disabled = true;
+    try { const { id } = await api('/runs', { method: 'POST', body: { config: name, mode } }); location.hash = `#/runs/${id}`; }
+    catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+  const runBtn = el('button', { type: 'button', disabled: d.problems.length ? true : null, onclick: () => startRun(runBtn, 'Plan') }, 'Run assessment');
+  const licBtn = el('button', { type: 'button', disabled: (d.licensingProblems || []).length ? true : null, onclick: () => startRun(licBtn, 'Licensing'),
+    title: 'License readiness only. Needs the tenant ID and sign-in, not ACS details.' }, 'Run licensing only');
 
   const form = el('form', { onsubmit: async ev => {
     ev.preventDefault(); saveBtn.disabled = true;
@@ -553,7 +652,7 @@ async function viewConfig(name) {
     c.ACS.ConnectionString = `endpoint=${ep};accesskey=${key}`;
     try {
       const r = await api(`/configs/${encodeURIComponent(name)}`, { method: 'PUT', body: c });
-      toast('Saved.'); showProblems(r.problems); runBtn.disabled = !!r.problems.length;
+      toast('Saved.'); showProblems(r.problems); runBtn.disabled = !!r.problems.length; licBtn.disabled = !!(r.licensingProblems || []).length;
       keyStored = splitConnectionString(r.config.ACS.ConnectionString).accesskey === '********';
       accessKey.value = ''; accessKey.placeholder = keyStored ? 'Stored — leave blank to keep' : 'Paste the ACS access key';
     } catch (e) { toast(e.message, true); }
@@ -580,6 +679,14 @@ async function viewConfig(name) {
         text('Phone numbers API version', c.ACS, 'PhoneNumbersApiVersion'),
         text('SIP routing API version', c.ACS, 'SipRoutingApiVersion'))),
     el('fieldset', {}, el('legend', {}, 'Dynamics 365'), d365Toggle, d365Fields),
+    el('fieldset', {}, el('legend', {}, 'Licensing'),
+      el('p', { class: 'muted' }, 'Read-only Teams Phone and resource account license checks. They run with every assessment while the Teams assessment is enabled, or on their own with "Run licensing only".'),
+      check('Run license checks with assessments', c.Licensing, 'Enabled'),
+      el('div', { class: 'form-grid' },
+        text('New Phone System users', c.Licensing, 'AdditionalPhoneUsers', { type: 'number', hint: 'Users who will newly need Phone System licenses. Not the total.' }),
+        text('New resource accounts', c.Licensing, 'AdditionalResourceAccounts', { type: 'number', placeholder: 'From the migration plan', hint: 'Leave blank to count the planned Resource Accounts that do not exist yet.' })),
+      check('Scan user license assignments', c.Licensing, 'ScanUsers', null, 'Read in memory only; no user list is saved.'),
+      check('Check existing Teams resource accounts', c.Licensing, 'ScanResourceAccounts')),
     el('fieldset', {}, el('legend', {}, 'Migration planning'),
       el('div', { class: 'form-grid' },
         text('Resource Account domain', c.Migration, 'ResourceAccountDomain', { placeholder: 'contoso.com' }),
@@ -594,7 +701,7 @@ async function viewConfig(name) {
         el('span', { class: 'badge ok' }, 'Migration.AllowExecution = false'),
         el('span', { class: 'badge ok' }, 'Porting.ReleaseFromACSBeforeMove = false')),
       el('p', { class: 'muted' }, 'These are enforced on every save. Provisioning uses a separate, approved input file and is not available in this app.')),
-    el('div', { class: 'actions' }, saveBtn, runBtn));
+    el('div', { class: 'actions' }, saveBtn, runBtn, licBtn));
 
   render(
     el('div', { class: 'page-head' },

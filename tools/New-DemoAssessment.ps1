@@ -12,10 +12,11 @@ param([Parameter(Mandatory)][string]$OutputPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-foreach ($m in 'MigrationToolkit', 'TeamsReadiness', 'MigrationPlan') { Import-Module "$root/src/$m.psm1" -Force -DisableNameChecking }
+foreach ($m in 'MigrationToolkit', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner') { Import-Module "$root/src/$m.psm1" -Force -DisableNameChecking }
 
 $config = Get-Content "$root/config/config.sample.json" -Raw | ConvertFrom-Json -AsHashtable
 $config.Assessment.CustomerName = 'Contoso (demo data)'
+$config.Licensing.AdditionalPhoneUsers = 2
 New-Item -ItemType Directory -Force $OutputPath | Out-Null
 
 # --- Synthetic source inventories -------------------------------------------------------------
@@ -58,23 +59,58 @@ $d365Status = @(
 $d365Status | Export-Csv (Join-Path $OutputPath 'D365-Topology-Status.csv') -NoTypeInformation -Encoding utf8BOM
 $d365Topology = [pscustomobject]@{ Enabled = $true; Status = $d365Status; Datasets = @{} }
 
+# --- Synthetic licensing data ------------------------------------------------------------------------
+$plan = @{ Teams = [guid]::NewGuid().Guid; Phone = [guid]::NewGuid().Guid; Exchange = [guid]::NewGuid().Guid; RA = [guid]::NewGuid().Guid }
+$e5Id = [guid]::NewGuid().Guid; $raSkuId = [guid]::NewGuid().Guid
+$sp = { param($name, $id) [pscustomobject]@{ ServicePlanName = $name; ServicePlanId = $id } }
+$demoSkus = @(
+    [pscustomobject]@{ SkuPartNumber = 'SPE_E5'; SkuId = $e5Id; CapabilityStatus = 'Enabled'; ConsumedUnits = 46; PrepaidUnits = [pscustomobject]@{ Enabled = 50 }
+        ServicePlans = @((& $sp 'TEAMS1' $plan.Teams), (& $sp 'MCOEV' $plan.Phone), (& $sp 'EXCHANGE_S_ENTERPRISE' $plan.Exchange)) }
+    [pscustomobject]@{ SkuPartNumber = 'PHONESYSTEM_VIRTUALUSER'; SkuId = $raSkuId; CapabilityStatus = 'Enabled'; ConsumedUnits = 3; PrepaidUnits = [pscustomobject]@{ Enabled = 7 }
+        ServicePlans = @((& $sp 'MCOEV_VIRTUALUSER' $plan.RA)) }
+)
+$raMainId = [guid]::NewGuid().Guid; $raLegacyId = [guid]::NewGuid().Guid
+$lic = { param($skuId, $disabled) [pscustomobject]@{ SkuId = $skuId; DisabledPlans = @($disabled) } }
+$demoUsers = @(
+    1..5 | ForEach-Object { [pscustomobject]@{ Id = [guid]::NewGuid().Guid; AccountEnabled = $true; AssignedLicenses = @(& $lic $e5Id @()) } }
+    # Phone System with the Teams plan disabled -> "Manual validation required" finding
+    [pscustomobject]@{ Id = [guid]::NewGuid().Guid; AccountEnabled = $true; AssignedLicenses = @(& $lic $e5Id @($plan.Teams)) }
+    [pscustomobject]@{ Id = $raMainId; AccountEnabled = $false; AssignedLicenses = @(& $lic $raSkuId @()) }
+    # Existing resource account without a resource license and with sign-in enabled
+    [pscustomobject]@{ Id = $raLegacyId; AccountEnabled = $true; AssignedLicenses = @() }
+)
+
 $ok = { param($records) [pscustomobject]@{ Succeeded = $true; Records = @($records); Error = $null } }
 $teamsDatasets = @{
-    ResourceAccounts     = & $ok @([pscustomobject]@{ UserPrincipalName = 'cc-ra-main@contoso.com'; ObjectId = [guid]::NewGuid().Guid; ApplicationId = '33333333-3333-3333-3333-333333333333' })
+    ResourceAccounts     = & $ok @(
+        [pscustomobject]@{ UserPrincipalName = 'cc-ra-main@contoso.com'; ObjectId = $raMainId; ApplicationId = '33333333-3333-3333-3333-333333333333' }
+        [pscustomobject]@{ UserPrincipalName = 'cc-ra-legacy@contoso.com'; ObjectId = $raLegacyId; ApplicationId = '33333333-3333-3333-3333-333333333333' }
+    )
     PhoneAssignments     = & $ok @([pscustomobject]@{ TelephoneNumber = '+12065550102'; AssignedPstnTargetId = [guid]::NewGuid().Guid; NumberType = 'CallingPlan' })
     Gateways             = & $ok $teamsGateways
     VoiceRoutes          = & $ok @([pscustomobject]@{ Identity = 'Redmond-Route'; NumberPattern = '^\+1425555\d{4}$' })
     VoiceRoutingPolicies = & $ok @([pscustomobject]@{ Identity = 'Tag:Redmond-PSTN' })
     EmergencyLocations   = [pscustomobject]@{ Succeeded = $false; Records = @(); Error = 'Demo: Get-CsOnlineLisLocation returned 403 Forbidden (Teams Communications Administrator role required).' }
-    Skus                 = & $ok @([pscustomobject]@{ SkuPartNumber = 'PHONESYSTEM_VIRTUALUSER'; ConsumedUnits = 3; PrepaidUnits = [pscustomobject]@{ Enabled = 25 } })
+    Skus                 = & $ok $demoSkus
 }
 $teams = New-TeamsReadinessResult -Datasets $teamsDatasets -OutputPath $OutputPath
-$null = New-MigrationPlan -Config $config -OutputPath $OutputPath -D365Topology $d365Topology -TeamsReadiness $teams `
-    -Reconciliation $assessment.Reconciliation -DomainReadiness $assessment.DomainReadiness
+
+Write-Host 'Demo: license readiness...'
+$inv = Get-LicenseInventory -Skus $demoSkus -Users $demoUsers -ResourceAccounts @($teamsDatasets.ResourceAccounts.Records)
+$planned = @($assessment.Reconciliation | ForEach-Object { Get-TargetResourceAccountUpn $_.PhoneNumber $config })
+$license = New-LicenseReadinessResult -Inventory $inv -AdditionalPhoneUsers $config.Licensing.AdditionalPhoneUsers -PlannedResourceAccountUpns $planned -TenantId $config.TenantId
+Export-LicenseReadiness $license $OutputPath
+
+$plan = New-MigrationPlan -Config $config -OutputPath $OutputPath -D365Topology $d365Topology -TeamsReadiness $teams `
+    -Reconciliation $assessment.Reconciliation -DomainReadiness $assessment.DomainReadiness -LicenseReadiness $license
+$report = New-ReadinessReport -Config $config -Mode 'Plan' -Assessment $assessment -D365Topology $d365Topology -TeamsReadiness $teams -License $license -Plan $plan
+Export-ReadinessReport $report $OutputPath
 
 $log = @(
     'Demo run generated from synthetic data. No tenant was contacted.'
     "Numbers: $(@($assessment.Reconciliation).Count)  Blockers: $($assessment.Summary.Blockers)"
+    "Licensing verdict: $($license.Summary.OverallVerdict)"
+    "Overall readiness: $($report.OverallVerdict)"
     'RUN SUCCEEDED'
 )
 Set-Content (Join-Path $OutputPath 'run.log') $log -Encoding utf8

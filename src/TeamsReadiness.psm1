@@ -29,13 +29,16 @@ function Get-TeamsReadiness {
 }
 
 function Get-RALicenseCapacity {
+    # Teams Phone Resource Account seats across both recognized resource account SKUs (same list as LicenseReadiness).
     param([object[]]$Skus)
-    $raSku = @($Skus) | Where-Object { $_ -and $_.SkuPartNumber -eq 'PHONESYSTEM_VIRTUALUSER' } | Select-Object -First 1
+    $ra = @(@($Skus) | Where-Object { $_ -and $_.SkuPartNumber -in @('PHONESYSTEM_VIRTUALUSER', 'MCOEV_VIRTUALUSER') })
+    $enabled = [int](($ra | ForEach-Object { [int]$_.PrepaidUnits.Enabled } | Measure-Object -Sum).Sum)
+    $consumed = [int](($ra | ForEach-Object { [int]$_.ConsumedUnits } | Measure-Object -Sum).Sum)
     [pscustomobject]@{
-        SkuPresent = [bool]$raSku
-        Enabled    = if ($raSku) { $raSku.PrepaidUnits.Enabled } else { 0 }
-        Consumed   = if ($raSku) { $raSku.ConsumedUnits } else { 0 }
-        Available  = if ($raSku) { $raSku.PrepaidUnits.Enabled - $raSku.ConsumedUnits } else { 0 }
+        SkuPresent = [bool]$ra.Count
+        Enabled    = $enabled
+        Consumed   = $consumed
+        Available  = [math]::Max(0, $enabled - $consumed)
     }
 }
 

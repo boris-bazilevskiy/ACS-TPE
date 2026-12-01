@@ -96,30 +96,32 @@ function Get-AuthSettings {
 
 function Connect-RequiredServices {
     # Read-only sign-in for assessment. Supports interactive (browser), device code (headless/web runner)
-    # and app-only certificate auth. Requested Graph scopes stay read-only.
-    param([hashtable]$Config)
+    # and app-only certificate auth. Requested Graph scopes stay read-only; Directory.Read.All also covers
+    # the license checks (subscribed SKUs and user license assignments).
+    # -SkipTeams / -SkipAzure are used by licensing-only runs that do not need those services.
+    param([hashtable]$Config, [switch]$SkipTeams, [switch]$SkipAzure)
     if (!(Get-Module -ListAvailable Microsoft.Graph.Authentication)) { throw 'Microsoft.Graph PowerShell SDK is required.' }
-    if (!(Get-Module -ListAvailable MicrosoftTeams)) { throw 'MicrosoftTeams PowerShell module is required.' }
+    if (!$SkipTeams -and !(Get-Module -ListAvailable MicrosoftTeams)) { throw 'MicrosoftTeams PowerShell module is required.' }
     $auth = Get-AuthSettings $Config
     Import-Module Microsoft.Graph.Authentication
     Import-Module Microsoft.Graph.Identity.DirectoryManagement
-    Import-Module MicrosoftTeams
+    if (!$SkipTeams) { Import-Module MicrosoftTeams }
     Write-Host "Signing in to tenant $($Config.TenantId) using $($auth.Method) authentication (read-only)."
     switch ($auth.Method) {
         'Certificate' {
             Connect-MgGraph -TenantId $Config.TenantId -ClientId $auth.ClientId -CertificateThumbprint $auth.CertificateThumbprint -NoWelcome
-            Connect-MicrosoftTeams -TenantId $Config.TenantId -ApplicationId $auth.ClientId -CertificateThumbprint $auth.CertificateThumbprint | Out-Null
+            if (!$SkipTeams) { Connect-MicrosoftTeams -TenantId $Config.TenantId -ApplicationId $auth.ClientId -CertificateThumbprint $auth.CertificateThumbprint | Out-Null }
         }
         'DeviceCode' {
             Connect-MgGraph -TenantId $Config.TenantId -Scopes 'Domain.Read.All', 'Directory.Read.All' -UseDeviceCode -NoWelcome
-            Connect-MicrosoftTeams -TenantId $Config.TenantId -UseDeviceAuthentication | Out-Null
+            if (!$SkipTeams) { Connect-MicrosoftTeams -TenantId $Config.TenantId -UseDeviceAuthentication | Out-Null }
         }
         default {
             Connect-MgGraph -TenantId $Config.TenantId -Scopes 'Domain.Read.All', 'Directory.Read.All' -NoWelcome
-            Connect-MicrosoftTeams -TenantId $Config.TenantId | Out-Null
+            if (!$SkipTeams) { Connect-MicrosoftTeams -TenantId $Config.TenantId | Out-Null }
         }
     }
-    if ($Config.ContainsKey('D365') -and $Config.D365 -and $Config.D365.Enabled) {
+    if (!$SkipAzure -and $Config.ContainsKey('D365') -and $Config.D365 -and $Config.D365.Enabled) {
         if (!(Get-Module -ListAvailable Az.Accounts)) { throw 'Az.Accounts is required for D365 discovery.' }
         Import-Module Az.Accounts
         $ctx = Get-AzContext -ErrorAction SilentlyContinue
@@ -352,4 +354,4 @@ function Invoke-ACSContactCenterAssessment {
     $result
 }
 
-Export-ModuleMember -Function Invoke-ACSContactCenterAssessment, New-AssessmentResult, Export-ACSAssessment, New-Reconciliation, Normalize-PhoneNumber, ConvertTo-CustomerDomainSteps, New-DirectOfferPortingPackage, Get-AuthSettings, Get-SipTrunks, Get-M365Readiness
+Export-ModuleMember -Function Invoke-ACSContactCenterAssessment, New-AssessmentResult, Export-ACSAssessment, New-Reconciliation, Normalize-PhoneNumber, ConvertTo-CustomerDomainSteps, New-DirectOfferPortingPackage, Get-AuthSettings, Get-SipTrunks, Get-M365Readiness, Connect-RequiredServices

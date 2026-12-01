@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ConfigPath,
-    [ValidateSet('Assess', 'Plan')][string]$Mode = 'Assess',
+    [ValidateSet('Assess', 'Plan', 'Licensing')][string]$Mode = 'Assess',
     # Optional. Defaults to output/<yyyyMMdd-HHmmss>. The web UI passes an explicit folder per run.
     [string]$OutputPath,
     # Optional label recorded in run-status.json (the web UI passes the config file name).
@@ -38,7 +38,7 @@ function Write-RunStatus([string]$Status, [string]$ErrorText) {
 
 Write-RunStatus 'Running'
 try {
-    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'AssessmentRunner') {
+    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner') {
         Import-Module "$root/src/$m.psm1" -Force -DisableNameChecking
     }
     $config = Get-Content $ConfigPath -Raw | ConvertFrom-Json -AsHashtable
