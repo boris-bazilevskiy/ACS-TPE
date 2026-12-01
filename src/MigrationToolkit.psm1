@@ -81,21 +81,63 @@ function Get-ACSInventory {
     }
 }
 
+function Get-AuthSettings {
+    param([hashtable]$Config)
+    $a = if ($Config.ContainsKey('Auth') -and $Config.Auth) { $Config.Auth } else { @{} }
+    $method = if ($a.ContainsKey('Method') -and $a.Method) { [string]$a.Method } else { 'Interactive' }
+    if ($method -notin @('Interactive', 'DeviceCode', 'Certificate')) { throw "Unsupported Auth.Method '$method'. Use Interactive, DeviceCode or Certificate." }
+    if ($method -eq 'Certificate' -and (!$a.ClientId -or !$a.CertificateThumbprint)) { throw 'Auth.Method Certificate requires Auth.ClientId and Auth.CertificateThumbprint.' }
+    [pscustomobject]@{
+        Method                = $method
+        ClientId              = if ($a.ContainsKey('ClientId')) { [string]$a.ClientId } else { $null }
+        CertificateThumbprint = if ($a.ContainsKey('CertificateThumbprint')) { [string]$a.CertificateThumbprint } else { $null }
+    }
+}
+
 function Connect-RequiredServices {
+    # Read-only sign-in for assessment. Supports interactive (browser), device code (headless/web runner)
+    # and app-only certificate auth. Requested Graph scopes stay read-only.
     param([hashtable]$Config)
     if (!(Get-Module -ListAvailable Microsoft.Graph.Authentication)) { throw 'Microsoft.Graph PowerShell SDK is required.' }
     if (!(Get-Module -ListAvailable MicrosoftTeams)) { throw 'MicrosoftTeams PowerShell module is required.' }
+    $auth = Get-AuthSettings $Config
     Import-Module Microsoft.Graph.Authentication
     Import-Module Microsoft.Graph.Identity.DirectoryManagement
     Import-Module MicrosoftTeams
-    Connect-MgGraph -TenantId $Config.TenantId -Scopes 'Domain.Read.All', 'Directory.Read.All' -NoWelcome
-    Connect-MicrosoftTeams -TenantId $Config.TenantId | Out-Null
+    Write-Host "Signing in to tenant $($Config.TenantId) using $($auth.Method) authentication (read-only)."
+    switch ($auth.Method) {
+        'Certificate' {
+            Connect-MgGraph -TenantId $Config.TenantId -ClientId $auth.ClientId -CertificateThumbprint $auth.CertificateThumbprint -NoWelcome
+            Connect-MicrosoftTeams -TenantId $Config.TenantId -ApplicationId $auth.ClientId -CertificateThumbprint $auth.CertificateThumbprint | Out-Null
+        }
+        'DeviceCode' {
+            Connect-MgGraph -TenantId $Config.TenantId -Scopes 'Domain.Read.All', 'Directory.Read.All' -UseDeviceCode -NoWelcome
+            Connect-MicrosoftTeams -TenantId $Config.TenantId -UseDeviceAuthentication | Out-Null
+        }
+        default {
+            Connect-MgGraph -TenantId $Config.TenantId -Scopes 'Domain.Read.All', 'Directory.Read.All' -NoWelcome
+            Connect-MicrosoftTeams -TenantId $Config.TenantId | Out-Null
+        }
+    }
+    if ($Config.ContainsKey('D365') -and $Config.D365 -and $Config.D365.Enabled) {
+        if (!(Get-Module -ListAvailable Az.Accounts)) { throw 'Az.Accounts is required for D365 discovery.' }
+        Import-Module Az.Accounts
+        $ctx = Get-AzContext -ErrorAction SilentlyContinue
+        if (!$ctx -or [string]$ctx.Tenant.Id -ne [string]$Config.TenantId) {
+            switch ($auth.Method) {
+                'Certificate' { Connect-AzAccount -ServicePrincipal -Tenant $Config.TenantId -ApplicationId $auth.ClientId -CertificateThumbprint $auth.CertificateThumbprint | Out-Null }
+                'DeviceCode' { Connect-AzAccount -Tenant $Config.TenantId -UseDeviceAuthentication | Out-Null }
+                default { Connect-AzAccount -Tenant $Config.TenantId | Out-Null }
+            }
+        }
+    }
 }
 
 function Get-M365Readiness {
-    param([object[]]$Trunks)
-    $domains = @(Get-MgDomain -All)
-    $gateways = @(Get-CsOnlinePSTNGateway)
+    # Domains and Gateways can be supplied (tests, demo data); otherwise they are read from Graph and Teams.
+    param([object[]]$Trunks, [object[]]$Domains, [object[]]$Gateways)
+    $domains = if ($PSBoundParameters.ContainsKey('Domains')) { @($Domains) } else { @(Get-MgDomain -All) }
+    $gateways = if ($PSBoundParameters.ContainsKey('Gateways')) { @($Gateways) } else { @(Get-CsOnlinePSTNGateway) }
     $rows = foreach ($t in $Trunks) {
         $fqdn = [string](Get-ObjValue $t 'fqdn')
         if (!$fqdn) { continue }
@@ -184,8 +226,8 @@ function New-Reconciliation {
     }
 }
 
-function Export-CustomerDomainSteps {
-    param([object[]]$DomainRows, [string]$Path)
+function ConvertTo-CustomerDomainSteps {
+    param([object[]]$DomainRows)
     $missing = @($DomainRows | Where-Object { $_.DomainStatus -ne 'VerifiedExactDomain' })
     $text = @('# Customer actions: Microsoft 365 domain validation', '')
     foreach ($r in $missing) {
@@ -204,32 +246,12 @@ function Export-CustomerDomainSteps {
         )
     }
     if (!$missing.Count) { $text += ('All required SBC domains are already registered and verified in Microsoft 365.') }
-    Set-Content $Path $text -Encoding utf8
+    ($text -join "`n")
 }
 
-function Invoke-ACSContactCenterAssessment {
-    [CmdletBinding()]
-    param([hashtable]$Config, [string]$Mode, [string]$RootPath)
-    Connect-RequiredServices $Config
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $out = Join-Path $RootPath "output/$stamp"
-    New-Item -ItemType Directory -Force $out | Out-Null
-
-    $acs = Get-ACSInventory $Config.ACS
-    $d365 = @(Get-D365Inventory $Config.D365)
-    $trunks = if ($acs.Sip) {
-        if ($acs.Sip.trunks) { @($acs.Sip.trunks) } elseif ($acs.Sip.sipTrunks) { @($acs.Sip.sipTrunks) } else { @() }
-    }
-    else { @() }
-    $domains = @(Get-M365Readiness $trunks)
-    $d365Enabled = [bool]$Config.D365.Enabled
-    $recon = @(New-Reconciliation $acs $d365 -D365Enabled $d365Enabled)
-
-    $recon | Export-Csv (Join-Path $out 'Number-Reconciliation.csv') -NoTypeInformation -Encoding utf8BOM
-    $domains | Export-Csv (Join-Path $out 'Domain-And-FQDN-Readiness.csv') -NoTypeInformation -Encoding utf8BOM
-    Export-CustomerDomainSteps $domains (Join-Path $out 'Customer-Domain-Steps.md')
-
-    $port = @($recon | Where-Object SourceModel -EQ 'ACS Direct Offer' | ForEach-Object {
+function New-DirectOfferPortingPackage {
+    param([object[]]$Reconciliation, [hashtable]$Config)
+    @($Reconciliation | Where-Object SourceModel -EQ 'ACS Direct Offer' | ForEach-Object {
             [pscustomobject]@{
                 PhoneNumber              = $_.PhoneNumber
                 DestinationTeamsTenantId = $Config.TenantId
@@ -241,8 +263,15 @@ function Invoke-ACSContactCenterAssessment {
                 ReleaseFromACSBeforeMove = 'NO'
             }
         })
-    $port | Export-Csv (Join-Path $out 'DirectOffer-Porting-Package.csv') -NoTypeInformation -Encoding utf8BOM
+}
 
+function New-AssessmentResult {
+    # Pure: turns collected inventories into the assessment result object. No I/O, no sign-in.
+    param([hashtable]$Config, [string]$Mode, $ACSInventory, [object[]]$D365Records, [object[]]$Trunks, [object[]]$DomainReadiness)
+    $d365Enabled = [bool]($Config.ContainsKey('D365') -and $Config.D365 -and $Config.D365.Enabled)
+    $recon = @(New-Reconciliation $ACSInventory @($D365Records) -D365Enabled $d365Enabled | Sort-Object PhoneNumber)
+    $domains = @($DomainReadiness)
+    $port = New-DirectOfferPortingPackage $recon $Config
     $blockers = @($recon | Where-Object BlockingIssue) + @($domains | Where-Object { $_.DomainStatus -ne 'VerifiedExactDomain' -or $_.FqdnStatus -eq 'CollisionOrExisting' })
     $summary = [ordered]@{
         AssessmentScenario = $(if ($d365Enabled) { 'ACS-D365-Teams' } else { 'ACS-Teams-Only' })
@@ -250,24 +279,77 @@ function Invoke-ACSContactCenterAssessment {
         GeneratedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
         Mode               = $Mode
         ReadOnly           = $true
-        PurchasedNumbers   = $acs.PurchasedNumbers.Count
-        D365Numbers        = $d365.Count
+        PurchasedNumbers   = @($ACSInventory.PurchasedNumbers).Count
+        D365Numbers        = @($D365Records).Count
         DirectOffer        = @($recon | Where-Object SourceModel -EQ 'ACS Direct Offer').Count
         DirectRouting      = @($recon | Where-Object SourceModel -EQ 'ACS Direct Routing').Count
         Unknown            = @($recon | Where-Object SourceModel -EQ 'Unknown').Count
-        Trunks             = $trunks.Count
+        Trunks             = @($Trunks).Count
         DomainChecks       = $domains.Count
         Blockers           = $blockers.Count
         ExecutionSupported = $false
-        OutputPath         = $out
+        OutputPath         = $null
     }
-    $summary | ConvertTo-Json | Set-Content (Join-Path $out 'Assessment-Summary.json') -Encoding utf8
-    [ordered]@{ ACS = $acs; D365 = $d365; DomainReadiness = $domains; Reconciliation = $recon; Summary = $summary } |
-        ConvertTo-Json -Depth 30 | Set-Content (Join-Path $out 'Assessment-Raw.json') -Encoding utf8
-
-    Write-Host "Assessment complete: $out"
-    Write-Host "Blockers: $($blockers.Count)"
-    Write-Warning 'This release is assessment and plan generation only. It does not modify ACS, Teams, M365 domains, or D365.'
+    [pscustomobject]@{
+        ACS             = $ACSInventory
+        D365            = @($D365Records)
+        DomainReadiness = $domains
+        Reconciliation  = $recon
+        PortingPackage  = $port
+        DomainSteps     = ConvertTo-CustomerDomainSteps $domains
+        Summary         = $summary
+    }
 }
 
-Export-ModuleMember -Function Invoke-ACSContactCenterAssessment
+function Export-ACSAssessment {
+    param($Assessment, [string]$OutputPath)
+    New-Item -ItemType Directory -Force $OutputPath | Out-Null
+    $Assessment.Summary.OutputPath = $OutputPath
+    $Assessment.Reconciliation | Export-Csv (Join-Path $OutputPath 'Number-Reconciliation.csv') -NoTypeInformation -Encoding utf8BOM
+    $Assessment.DomainReadiness | Export-Csv (Join-Path $OutputPath 'Domain-And-FQDN-Readiness.csv') -NoTypeInformation -Encoding utf8BOM
+    Set-Content (Join-Path $OutputPath 'Customer-Domain-Steps.md') $Assessment.DomainSteps -Encoding utf8
+    $Assessment.PortingPackage | Export-Csv (Join-Path $OutputPath 'DirectOffer-Porting-Package.csv') -NoTypeInformation -Encoding utf8BOM
+    $Assessment.Summary | ConvertTo-Json | Set-Content (Join-Path $OutputPath 'Assessment-Summary.json') -Encoding utf8
+    # ACS inventory is returned by the service without secrets; the connection string is never written.
+    [ordered]@{ ACS = $Assessment.ACS; D365 = $Assessment.D365; DomainReadiness = $Assessment.DomainReadiness; Reconciliation = $Assessment.Reconciliation; Summary = $Assessment.Summary } |
+        ConvertTo-Json -Depth 30 | Set-Content (Join-Path $OutputPath 'Assessment-Raw.json') -Encoding utf8
+}
+
+function Get-SipTrunks {
+    param($ACSInventory)
+    if (!$ACSInventory.Sip) { return @() }
+    $t = Get-ObjValue $ACSInventory.Sip 'trunks'
+    if (!$t) { $t = Get-ObjValue $ACSInventory.Sip 'sipTrunks' }
+    if (!$t) { return @() }
+    # ACS SIP API returns trunks as a dictionary keyed by FQDN; normalise to objects with an fqdn property.
+    if ($t -is [System.Collections.IEnumerable] -and $t -isnot [string] -and $t -isnot [System.Collections.IDictionary] -and $t -isnot [pscustomobject]) { return @($t) }
+    @($t.PSObject.Properties | ForEach-Object {
+            $o = [ordered]@{ fqdn = $_.Name }
+            if ($_.Value) { foreach ($p in $_.Value.PSObject.Properties) { $o[$p.Name] = $p.Value } }
+            [pscustomobject]$o
+        })
+}
+
+function Invoke-ACSContactCenterAssessment {
+    [CmdletBinding()]
+    param([hashtable]$Config, [string]$Mode, [string]$RootPath, [string]$OutputPath, [switch]$SkipConnect)
+    if (!$SkipConnect) { Connect-RequiredServices $Config }
+    if (!$OutputPath) { $OutputPath = Join-Path $RootPath "output/$(Get-Date -Format 'yyyyMMdd-HHmmss')" }
+
+    Write-Host 'Collecting ACS number inventory and SIP configuration...'
+    $acs = Get-ACSInventory $Config.ACS
+    Write-Host 'Collecting D365 phone numbers...'
+    $d365 = @(Get-D365Inventory $Config.D365)
+    $trunks = @(Get-SipTrunks $acs)
+    Write-Host 'Checking Microsoft 365 domains and Teams PSTN gateways...'
+    $domains = @(Get-M365Readiness $trunks)
+    $result = New-AssessmentResult -Config $Config -Mode $Mode -ACSInventory $acs -D365Records $d365 -Trunks $trunks -DomainReadiness $domains
+    Export-ACSAssessment $result $OutputPath
+
+    Write-Host "Assessment complete: $OutputPath"
+    Write-Host "Blockers: $($result.Summary.Blockers)"
+    Write-Warning 'This release is assessment and plan generation only. It does not modify ACS, Teams, M365 domains, or D365.'
+    $result
+}
+
+Export-ModuleMember -Function Invoke-ACSContactCenterAssessment, New-AssessmentResult, Export-ACSAssessment, New-Reconciliation, Normalize-PhoneNumber, ConvertTo-CustomerDomainSteps, New-DirectOfferPortingPackage, Get-AuthSettings, Get-SipTrunks, Get-M365Readiness

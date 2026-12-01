@@ -1,4 +1,8 @@
-config/config.json
+# Customer configs and provisioning inputs can contain tenant data and ACS keys: never commit them.
+config/*.json
+!config/*.sample.json
+config/Teams-TPE-Provisioning-*
 output/*
 !output/.gitkeep
 *.log
+.DS_Store

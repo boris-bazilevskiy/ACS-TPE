@@ -136,7 +136,7 @@ Get-CsPhoneNumberAssignment -TelephoneNumber '<+E164-number>'
 Get-AzEventGridSubscription -SourceResourceId '<ACS-ARM-resource-id>' -EventSubscriptionName '<subscription-name>'
 ```
 
-**Important:** In the available v9 source, `-Execute -WhatIf` can produce a result CSV with `Executed=True` even though writes were suppressed. Do not treat this flag as proof of a change; verify live state.
+**Important:** `-Execute -WhatIf` writes a result CSV with `RunMode=WhatIf`, `Executed=False` and per-step `WhatIf` states. Even after a real run, the result files are not proof of a change; verify live state.
 
 ## Gate 5. Execute the approved change
 

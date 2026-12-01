@@ -1,0 +1,604 @@
+'use strict';
+
+// ---------------------------------------------------------------------------------------------
+// Session token: arrives in the URL fragment (never sent to the server in the URL, never logged),
+// is kept in sessionStorage for this tab and sent as a header on every API call.
+// ---------------------------------------------------------------------------------------------
+const TOKEN_KEY = 'acs-tpe-session-token';
+// Runs on load and on every fragment change, so pasting a new session link into an open tab
+// (for example after the server restarts) replaces the old token.
+function captureToken() {
+  const m = location.hash.match(/token=([0-9a-f]+)/i);
+  if (m) {
+    try { sessionStorage.setItem(TOKEN_KEY, m[1]); } catch (_) { /* storage blocked */ }
+    window.__token = m[1];
+    history.replaceState(null, '', location.pathname + '#/runs');
+    return true;
+  }
+  return false;
+}
+captureToken();
+function token() {
+  if (window.__token) return window.__token;
+  try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch('/api' + path, {
+    method: opts.method || 'GET',
+    headers: { 'X-Session-Token': token(), ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (opts.raw) { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res; }
+  let data = null;
+  try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  return data;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tiny DOM helper. Text is always set with textContent, so data from files is never parsed as HTML.
+// ---------------------------------------------------------------------------------------------
+function el(tag, attrs, ...children) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') n.className = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (k === 'value') n.value = v;
+    else if (k === 'checked') n.checked = !!v;
+    else n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return n;
+}
+const $app = () => document.getElementById('app');
+function render(...nodes) { const a = $app(); a.replaceChildren(...nodes); }
+
+let toastTimer;
+function toast(msg, isError) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (isError ? ' error' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = 'toast'; }, isError ? 6000 : 3000);
+}
+
+const isTrue = v => v === true || v === 'True' || v === 'true';
+const fmtDate = s => { if (!s) return ''; const d = new Date(s); return isNaN(d) ? s : d.toLocaleString(); };
+const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+
+function statusBadge(status) {
+  const cls = { Succeeded: 'ok', Running: 'info', Failed: 'bad', Interrupted: 'bad', Incomplete: 'warn' }[status] || '';
+  return el('span', { class: `badge ${cls}` }, status === 'Running' ? [el('span', { class: 'spinner' }), ' Running'] : status);
+}
+function okBadge(ok, yes = 'OK', no = 'Check') {
+  if (ok === null || ok === undefined) return el('span', { class: 'badge' }, 'n/a');
+  return el('span', { class: `badge ${ok ? 'ok' : 'bad'}` }, ok ? yes : no);
+}
+
+// rowHref: optional function returning a link for the row. The first cell becomes a real link (reachable
+// with Tab, opened with Enter), and clicking anywhere else on the row follows the same link.
+function table(columns, rows, { rowHref, empty = 'No rows.' } = {}) {
+  if (!rows || !rows.length) return el('div', { class: 'empty card' }, empty);
+  return el('div', { class: 'table-wrap' },
+    el('table', {},
+      el('thead', {}, el('tr', {}, columns.map(c => el('th', {}, c.label)))),
+      el('tbody', {}, rows.map(r => el('tr', {
+        class: rowHref ? 'clickable' : null,
+        onclick: rowHref ? ev => { if (!ev.target.closest('a, button')) location.hash = rowHref(r); } : null
+      },
+        columns.map((c, i) => {
+          let v = c.render ? c.render(r) : r[c.key];
+          if (rowHref && i === 0) v = el('a', { href: rowHref(r), class: 'row-link' }, v ?? '');
+          return el('td', { class: c.cls ? (typeof c.cls === 'function' ? c.cls(r) : c.cls) : null }, v ?? '');
+        }))))));
+}
+
+async function download(runId, name) {
+  try {
+    const res = await api(`/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(name)}`, { raw: true });
+    const url = URL.createObjectURL(await res.blob());
+    const a = el('a', { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch (e) { toast(`Download failed: ${e.message}`, true); }
+}
+
+// Minimal Markdown for the toolkit's own Customer-Domain-Steps.md (headings, numbered lists, paragraphs).
+function markdown(text) {
+  const out = el('div', { class: 'md' });
+  let list = null;
+  for (const line of (text || '').split(/\r?\n/)) {
+    let m;
+    if ((m = line.match(/^(#{1,3})\s+(.*)/))) { list = null; out.append(el(`h${m[1].length}`, {}, m[2])); }
+    else if ((m = line.match(/^\d+\.\s+(.*)/))) { if (!list) { list = el('ol'); out.append(list); } list.append(el('li', {}, m[1])); }
+    else if (line.trim()) { list = null; out.append(el('p', {}, line)); }
+    else list = null;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------------------------
+let pollTimer = null;
+function stopPolling() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
+
+async function route() {
+  stopPolling();
+  if (!token()) {
+    render(el('div', { class: 'card empty' },
+      el('h2', {}, 'Session link required'),
+      el('p', {}, 'Open the link printed in the terminal by web/Start-WebUI.ps1. It contains this session\'s access token.')));
+    return;
+  }
+  const parts = (location.hash.replace(/^#\/?/, '') || 'runs').split('/').map(decodeURIComponent);
+  document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === parts[0]));
+  try {
+    if (parts[0] === 'runs' && parts[1]) await viewRun(parts[1]);
+    else if (parts[0] === 'configs' && parts[1]) await viewConfig(parts[1]);
+    else if (parts[0] === 'configs') await viewConfigs();
+    else await viewRuns();
+  } catch (e) {
+    render(el('div', { class: 'callout bad' }, e.message));
+  }
+}
+window.addEventListener('hashchange', () => { const fresh = captureToken(); window.scrollTo(0, 0); route(); if (fresh) loadEnv(); });
+window.addEventListener('DOMContentLoaded', () => { route(); loadEnv(); });
+
+async function loadEnv() {
+  try {
+    const info = await api('/info');
+    const env = document.getElementById('env');
+    env.replaceChildren(
+      el('span', { class: 'badge', title: info.toolkitRoot }, `pwsh ${info.pwsh}`),
+      ...info.modules.map(m => el('span', { class: `badge ${m.version ? 'ok' : 'warn'}`, title: m.version ? `${m.name} ${m.version}` : `${m.name} is not installed` }, m.name.replace('Microsoft.Graph.Authentication', 'Graph'))));
+  } catch (_) { /* header chips are optional */ }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Assessments list
+// ---------------------------------------------------------------------------------------------
+async function viewRuns() {
+  const [{ runs }, cfg] = await Promise.all([api('/runs'), api('/configs')]);
+  const startBtn = el('button', { class: 'primary', onclick: () => startDialog(cfg.configs) }, 'New assessment');
+  const demoBtn = el('button', {
+    onclick: async () => {
+      demoBtn.disabled = true;
+      try { const { id } = await api('/demo', { method: 'POST' }); location.hash = `#/runs/${id}`; }
+      catch (e) { toast(e.message, true); demoBtn.disabled = false; }
+    }
+  }, 'Generate demo run');
+
+  render(
+    el('div', { class: 'page-head' },
+      el('div', {}, el('h1', {}, 'Assessments'),
+        el('div', { class: 'sub' }, 'Each run is a read-only snapshot of ACS, Teams, Microsoft 365 and D365, saved under output/.')),
+      el('div', { class: 'actions' }, demoBtn, startBtn)),
+    table([
+      { label: 'Run', render: r => el('span', { class: 'mono' }, r.id) },
+      { label: 'Status', render: r => [statusBadge(r.status), r.demo ? [' ', el('span', { class: 'badge info' }, 'Demo')] : null] },
+      { label: 'Started', render: r => fmtDate(r.started) },
+      { label: 'Scenario', key: 'scenario' },
+      { label: 'Config', key: 'config' },
+      { label: 'Numbers', key: 'numbers' },
+      { label: 'Blockers', render: r => r.blockers === null || r.blockers === undefined ? '' : el('span', { class: `badge ${r.blockers ? 'bad' : 'ok'}` }, r.blockers) },
+    ], runs, {
+      rowHref: r => `#/runs/${encodeURIComponent(r.id)}`,
+      empty: 'No assessments yet. Create a configuration and start one, or generate a demo run to explore the dashboard.'
+    }));
+}
+
+function startDialog(configs) {
+  const usable = configs.filter(c => !c.problems.length);
+  if (!configs.length) { toast('Create a configuration first.', true); location.hash = '#/configs'; return; }
+  const sel = el('select', { id: 'cfg' }, configs.map(c => el('option', { value: c.name, disabled: c.problems.length ? true : null }, `${c.name} — ${c.customer || c.tenantId || ''}${c.problems.length ? ' (incomplete)' : ''}`)));
+  const mode = el('select', { id: 'mode' }, el('option', { value: 'Plan' }, 'Plan — assessment + migration plan'), el('option', { value: 'Assess' }, 'Assess — assessment only'));
+  const go = el('button', { class: 'primary', type: 'submit', disabled: usable.length ? null : true }, 'Start');
+  const dlg = el('dialog', {},
+    el('form', { method: 'dialog', onsubmit: async ev => {
+      ev.preventDefault(); go.disabled = true;
+      try {
+        const { id } = await api('/runs', { method: 'POST', body: { config: sel.value, mode: mode.value } });
+        dlg.close(); dlg.remove(); location.hash = `#/runs/${id}`;
+      } catch (e) { toast(e.message, true); go.disabled = false; }
+    } },
+      el('h2', {}, 'Start assessment'),
+      el('div', { class: 'field' }, el('label', { for: 'cfg' }, 'Configuration'), sel),
+      el('div', { class: 'field' }, el('label', { for: 'mode' }, 'Mode'), mode),
+      el('p', { class: 'muted' }, 'Sign-in uses the method set in the configuration. With Interactive, a browser window opens for each service; with Device code, the code appears in the run log.'),
+      el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'), go)));
+  if (usable.length) sel.value = usable[0].name;
+  document.body.append(dlg); dlg.showModal();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Assessment detail
+// ---------------------------------------------------------------------------------------------
+let currentTab = 'plan';
+
+async function viewRun(id) {
+  const d = await api(`/runs/${encodeURIComponent(id)}`);
+  const status = d.run.Status;
+  const s = d.summary || {};
+  const plan = d.plan || {};
+  const waves = plan.Waves || [];
+  const ready = waves.filter(w => isTrue(w.Ready)).length;
+  const failedDatasets = [...(d.teamsStatus || []), ...(d.d365Status || [])].filter(x => x.Succeeded === 'False' || x.Status === 'Failed');
+  // Both status files must exist before collection can be called complete; a missing file is missing evidence.
+  const missingEvidence = [
+    !d.teamsStatus ? 'Teams-Readiness-Status.csv' : null,
+    !d.d365Status ? 'D365-Topology-Status.csv' : null,
+  ].filter(Boolean);
+  // Plan mode records the gates in Migration-Plan.json. Assess mode has no plan, so derive them from the evidence.
+  const gates = d.plan ? (plan.GlobalGates || {}) : {
+    TeamsReadinessComplete: d.teamsStatus ? !(d.teamsStatus.some(x => x.Succeeded === 'False' || x.Status === 'Failed')) : null,
+    D365TopologyStatus: !d.d365Status ? null
+      : d.d365Status.some(x => x.Status === 'NotApplicable') ? 'NotApplicable'
+        : d.d365Status.some(x => x.Succeeded === 'False' || x.Status === 'Failed') ? 'Incomplete' : 'Complete',
+    DomainReadiness: d.domains ? d.domains.every(x => x.DomainStatus === 'VerifiedExactDomain') : null,
+  };
+
+  const head = el('div', { class: 'page-head' },
+    el('div', {},
+      el('div', { class: 'actions' }, el('a', { href: '#/runs' }, '← Assessments')),
+      el('h1', { class: 'mono' }, id),
+      el('div', { class: 'sub actions' }, statusBadge(status),
+        d.run.Demo ? el('span', { class: 'badge info' }, 'Demo data') : null,
+        s.AssessmentScenario ? el('span', { class: 'badge' }, s.AssessmentScenario) : null,
+        d.run.ConfigName ? el('span', { class: 'muted' }, `config: ${d.run.ConfigName}`) : null,
+        s.GeneratedAtUtc ? el('span', { class: 'muted' }, `generated ${fmtDate(s.GeneratedAtUtc)}`) : null)),
+    el('div', { class: 'actions' }, el('button', { onclick: () => route() }, 'Refresh')));
+
+  // Safety markers — the runbook says stop if either is missing or unexpected.
+  const safetyIssues = [];
+  if (d.summary && d.safety.readOnlyMarker !== true) safetyIssues.push('Assessment-Summary.json is missing ReadOnly = true.');
+  if (d.plan && d.safety.executionAllowedMarker !== true) safetyIssues.push('Migration-Plan.json is missing ExecutionAllowed = false.');
+
+  const nodes = [head];
+  if (status === 'Failed' || status === 'Interrupted') {
+    nodes.push(el('div', { class: 'callout bad' }, el('strong', {}, `Run ${status.toLowerCase()}. `), d.run.Error || 'See the log for details. Do not treat missing evidence as success.'));
+  }
+  if (safetyIssues.length) {
+    nodes.push(el('div', { class: 'callout bad' }, el('strong', {}, 'Stop: safety marker problem.'), el('ul', {}, safetyIssues.map(t => el('li', {}, t)))));
+  }
+
+  if (d.summary) {
+    const total = (s.DirectOffer || 0) + (s.DirectRouting || 0) + (s.Unknown || 0);
+    const kpi = (label, value, cls) => el('div', { class: `kpi ${cls || ''}` }, el('div', { class: 'label' }, label), el('div', { class: 'value' }, value ?? '–'));
+    nodes.push(el('div', { class: 'kpis' },
+      kpi('Numbers', total),
+      kpi('ACS Direct Offer', s.DirectOffer),
+      kpi('ACS Direct Routing', s.DirectRouting),
+      kpi('Unknown source', s.Unknown, s.Unknown ? 'bad' : ''),
+      kpi('Assessment blockers', s.Blockers, s.Blockers ? 'bad' : 'ok'),
+      kpi('Plan rows ready', waves.length ? `${ready}/${waves.length}` : '–', waves.length && ready === waves.length ? 'ok' : ''),
+      kpi('RA licenses free', d.license ? d.license.Available : '–', d.license && !d.license.SkuPresent ? 'bad' : '')));
+
+    nodes.push(el('div', { class: 'grid two' },
+      el('div', { class: 'card' }, el('h2', {}, 'Global gates'),
+        el('ul', { class: 'gates' },
+          el('li', {}, 'Read-only markers present', okBadge(!safetyIssues.length, 'Present', 'Problem')),
+          el('li', {}, 'Teams readiness collected', okBadge(gates.TeamsReadinessComplete, 'Complete', 'Incomplete')),
+          el('li', {}, 'D365 topology', el('span', { class: `badge ${gates.D365TopologyStatus === 'Complete' ? 'ok' : gates.D365TopologyStatus === 'NotApplicable' ? '' : 'bad'}` }, gates.D365TopologyStatus || 'n/a')),
+          el('li', {}, 'Required SBC domains verified', okBadge(gates.DomainReadiness, 'Verified', 'Not verified')),
+          el('li', {}, 'Teams Phone Resource Account SKU', d.license ? okBadge(d.license.SkuPresent, `${d.license.Available} available`, 'Missing') : okBadge(null)))),
+      el('div', { class: 'card' }, el('h2', {}, 'Before approval'),
+        status === 'Running'
+          ? el('div', { class: 'callout warn' }, el('strong', {}, 'Collection in progress. '), 'Results are not final until the run finishes.')
+          : missingEvidence.length
+            ? el('div', { class: 'callout bad' }, el('strong', {}, 'Collection evidence missing: '), `${missingEvidence.join(', ')}. The run did not finish collecting data; do not treat it as complete.`)
+            : failedDatasets.length
+              ? el('div', { class: 'callout warn' }, el('strong', {}, `${failedDatasets.length} dataset(s) failed to collect. `), 'Missing evidence is not success; fix access and rerun.')
+              : el('div', { class: 'callout ok' }, 'All datasets collected.'),
+        !d.plan && status !== 'Running' ? el('p', { class: 'muted' }, 'This run used Assess mode, so it has no migration plan. Run in Plan mode to build one.') : null,
+        el('ul', {},
+          el('li', {}, 'Resolve every blocker, rerun, and keep the original evidence. Never edit output files to manufacture readiness.'),
+          el('li', {}, 'Send the customer actions tab to the domain/DNS owner.'),
+          el('li', {}, 'Choose a small pilot and obtain migration-plan approval before creating the provisioning input.')))));
+  }
+
+  // Tabs
+  const tabs = [
+    { id: 'plan', label: 'Migration plan', count: waves.length, show: !!d.plan },
+    { id: 'numbers', label: 'Number reconciliation', count: (d.reconciliation || []).length, show: !!d.reconciliation },
+    { id: 'domains', label: 'Domains & SBC', count: (d.domains || []).length, show: !!d.domains },
+    { id: 'datasets', label: 'Data collection', count: failedDatasets.length ? `${failedDatasets.length} failed` : missingEvidence.length && d.summary ? 'missing' : null, show: !!(d.teamsStatus || d.d365Status || d.summary) },
+    { id: 'actions', label: 'Customer actions', show: !!d.domainSteps },
+    { id: 'porting', label: 'Direct Offer prep', count: (d.porting || []).length, show: !!d.porting },
+    { id: 'log', label: 'Log', show: true },
+    { id: 'files', label: 'Files', count: d.files.length, show: true },
+  ].filter(t => t.show);
+  if (status === 'Running') currentTab = 'log';
+  if (!tabs.find(t => t.id === currentTab)) currentTab = tabs[0].id;
+  const body = el('div');
+  const tabBar = el('div', { class: 'tabs', role: 'tablist' }, tabs.map(t => el('button', {
+    role: 'tab', class: t.id === currentTab ? 'active' : null, 'aria-selected': t.id === currentTab ? 'true' : 'false',
+    onclick: () => { currentTab = t.id; tabBar.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.tab === t.id)); stopPolling(); showTab(); },
+    'data-tab': t.id
+  }, t.label, t.count !== null && t.count !== undefined ? el('span', { class: 'badge count' }, t.count) : null)));
+  nodes.push(tabBar, body);
+  render(...nodes);
+
+  function showTab() {
+    const views = {
+      plan: () => planView(waves),
+      numbers: () => table([
+        { label: 'Number', key: 'PhoneNumber', cls: 'mono' },
+        { label: 'Source', key: 'SourceModel' },
+        { label: 'Target', key: 'TargetModel' },
+        { label: 'In ACS inventory', render: r => okBadge(isTrue(r.InACSPurchasedInventory), 'Yes', 'No') },
+        { label: 'ACS route matches', key: 'ACSRouteMatches' },
+        { label: 'D365', render: r => el('span', { class: `badge ${r.D365Status === 'Present' ? 'ok' : r.D365Status === 'Missing' ? 'bad' : ''}` }, r.D365Status) },
+        { label: 'Blocking issue', key: 'BlockingIssue', cls: 'blocker' },
+      ], d.reconciliation),
+      domains: () => table([
+        { label: 'SBC FQDN', key: 'SbcFqdn', cls: 'mono' },
+        { label: 'Required domain', key: 'RequiredDomain', cls: 'mono' },
+        { label: 'Domain status', render: r => el('span', { class: `badge ${r.DomainStatus === 'VerifiedExactDomain' ? 'ok' : 'bad'}` }, r.DomainStatus) },
+        { label: 'Teams gateway', render: r => el('span', { class: `badge ${r.FqdnStatus === 'Available' ? 'ok' : 'warn'}` }, r.FqdnStatus) },
+      ], d.domains, { empty: 'No SIP trunks found in ACS, so there are no Direct Routing domains to check.' }),
+      datasets: () => el('div', { class: 'grid two' },
+        el('div', {}, el('h3', {}, 'Teams'), datasetTable(d.teamsStatus)),
+        el('div', {}, el('h3', {}, 'Dynamics 365'), datasetTable(d.d365Status))),
+      actions: () => el('div', { class: 'card' },
+        el('div', { class: 'toolbar' }, el('button', { onclick: () => download(id, 'Customer-Domain-Steps.md') }, 'Download .md'),
+          el('span', { class: 'muted' }, 'Send to the domain / DNS owner.')),
+        markdown(d.domainSteps)),
+      porting: () => [
+        el('div', { class: 'callout warn' }, 'Preparation only. This is not a submitted number-move request. Never release ACS numbers before the move is complete.'),
+        table([
+          { label: 'Number', key: 'PhoneNumber', cls: 'mono' },
+          { label: 'Target PSTN model', key: 'TargetTeamsPSTNModel' },
+          { label: 'Destination tenant', key: 'DestinationTeamsTenantId', cls: 'mono' },
+          { label: 'Release before move', key: 'ReleaseFromACSBeforeMove' },
+        ], d.porting, { empty: 'No ACS Direct Offer numbers.' })],
+      log: () => logView(id),
+      files: () => table([
+        { label: 'File', key: 'name', cls: 'mono' },
+        { label: 'Size', render: r => fmtSize(r.size) },
+        { label: '', render: r => el('button', { class: 'link', onclick: () => download(id, r.name) }, 'Download') },
+      ], d.files, { empty: 'No files yet.' }),
+    };
+    body.replaceChildren(...[views[currentTab]()].flat());
+  }
+  showTab();
+
+  if (status === 'Running') {
+    // Refresh the whole view once the run finishes.
+    const check = async () => {
+      try {
+        const l = await api(`/runs/${encodeURIComponent(id)}/log?offset=0`);
+        if (l.status !== 'Running') { currentTab = 'plan'; toast(`Run ${l.status.toLowerCase()}.`, l.status !== 'Succeeded'); route(); return; }
+      } catch (_) { /* keep polling */ }
+      pollTimer = setTimeout(check, 3000);
+    };
+    if (currentTab !== 'log') pollTimer = setTimeout(check, 3000);
+  }
+}
+
+function datasetTable(rows) {
+  return table([
+    { label: 'Dataset', key: 'Dataset' },
+    { label: 'Status', render: r => el('span', { class: `badge ${r.Status === 'Failed' || r.Succeeded === 'False' ? 'bad' : r.Status === 'NotApplicable' ? '' : 'ok'}` }, r.Status || (isTrue(r.Succeeded) ? 'Succeeded' : 'Failed')) },
+    { label: 'Records', key: 'RecordCount' },
+    { label: 'Error', key: 'Error', cls: 'blocker' },
+  ], rows, { empty: 'Not collected.' });
+}
+
+function planView(waves) {
+  let filter = 'all', q = '';
+  const host = el('div');
+  const segBtns = ['all', 'blocked', 'ready'].map(f => el('button', { class: f === filter ? 'active' : null, onclick: () => { filter = f; segBtns.forEach(b => b.classList.toggle('active', b.textContent.toLowerCase().startsWith(f))); draw(); } },
+    f === 'all' ? `All (${waves.length})` : f === 'blocked' ? `Blocked (${waves.filter(w => !isTrue(w.Ready)).length})` : `Ready (${waves.filter(w => isTrue(w.Ready)).length})`));
+  const search = el('input', { type: 'text', class: 'search', placeholder: 'Search number, UPN, blocker…', oninput: e => { q = e.target.value.toLowerCase(); draw(); } });
+  function draw() {
+    const rows = waves.filter(w => (filter === 'all' || (filter === 'ready') === isTrue(w.Ready)) &&
+      (!q || [w.PhoneNumber, w.TargetResourceAccountUPN, w.Blockers, w.SourceModel, w.TargetModel].join(' ').toLowerCase().includes(q)));
+    host.replaceChildren(table([
+      { label: 'Wave', key: 'Wave', cls: 'nowrap' },
+      { label: 'Number', key: 'PhoneNumber', cls: 'mono nowrap' },
+      { label: 'Source → target', render: r => `${r.SourceModel} → ${r.TargetModel}` },
+      { label: 'Target Resource Account', key: 'TargetResourceAccountUPN', cls: 'mono' },
+      { label: 'Cutover', key: 'CutoverStrategy' },
+      { label: 'D365', render: r => el('span', { class: `badge ${r.D365Status === 'Present' ? 'ok' : r.D365Status === 'Missing' ? 'bad' : ''}` }, r.D365Status) },
+      { label: 'Ready', render: r => okBadge(isTrue(r.Ready), 'Ready', 'Blocked') },
+      { label: 'Blockers', key: 'Blockers', cls: 'blocker' },
+    ], rows, { empty: 'No plan rows match.' }));
+  }
+  draw();
+  return [el('div', { class: 'toolbar' }, el('div', { class: 'seg' }, segBtns), search,
+    el('span', { class: 'muted' }, 'Approval status stays Pending until approved outside this tool.')), host];
+}
+
+function logView(id) {
+  const pre = el('pre', { class: 'log' }, '');
+  const errBox = el('div');
+  let offset = 0;
+  const tick = async () => {
+    if (!document.body.contains(pre)) return;
+    try {
+      const l = await api(`/runs/${encodeURIComponent(id)}/log?offset=${offset}`);
+      if (l.text) { const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20; pre.append(l.text); offset = l.offset; if (atBottom) pre.scrollTop = pre.scrollHeight; }
+      errBox.replaceChildren(...(l.errors && l.errors.trim() ? [el('h3', {}, 'Errors'), el('pre', { class: 'log' }, l.errors)] : []));
+      if (l.status === 'Running') pollTimer = setTimeout(tick, 1500);
+      else if (offset === 0 && !l.text) pre.textContent = 'No log for this run (runs started from the command line write to the terminal).';
+      else if (pre.dataset.wasRunning) { toast(`Run ${l.status.toLowerCase()}.`, l.status !== 'Succeeded'); currentTab = 'plan'; route(); }
+      if (l.status === 'Running') pre.dataset.wasRunning = '1';
+    } catch (e) { pollTimer = setTimeout(tick, 3000); }
+  };
+  // The nodes are mounted by the caller after this returns, so the first poll must wait a tick;
+  // otherwise the "still on the page?" guard above stops polling before it starts.
+  pollTimer = setTimeout(tick, 0);
+  return [pre, errBox];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Configurations
+// ---------------------------------------------------------------------------------------------
+async function viewConfigs() {
+  const data = await api('/configs');
+  const newBtn = el('button', { class: 'primary', onclick: () => newConfigDialog(data.templates) }, 'New configuration');
+  render(
+    el('div', { class: 'page-head' },
+      el('div', {}, el('h1', {}, 'Configurations'),
+        el('div', { class: 'sub' }, 'Assessment settings saved in config/. The ACS access key stays on this machine and is never shown again after saving.')),
+      el('div', { class: 'actions' }, newBtn)),
+    table([
+      { label: 'Name', key: 'name', cls: 'mono' },
+      { label: 'Customer', key: 'customer' },
+      { label: 'Scenario', key: 'scenario' },
+      { label: 'Tenant', key: 'tenantId', cls: 'mono' },
+      { label: 'Ready to run', render: r => r.problems.length ? el('span', { class: 'badge warn', title: r.problems.join('\n') }, `${r.problems.length} to fix`) : el('span', { class: 'badge ok' }, 'Ready') },
+      { label: 'Modified', render: r => fmtDate(r.modified) },
+    ], data.configs, {
+      rowHref: r => `#/configs/${encodeURIComponent(r.name)}`,
+      empty: 'No configurations yet. Create one from a scenario template.'
+    }));
+}
+
+function newConfigDialog(templates) {
+  const name = el('input', { type: 'text', id: 'cname', placeholder: 'contoso-prod', required: true, pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]*' });
+  const tpl = el('select', { id: 'ctpl' }, templates.map(t => el('option', { value: t.name }, `${t.scenario}  (${t.name})`)));
+  const go = el('button', { class: 'primary', type: 'submit' }, 'Create');
+  const dlg = el('dialog', {},
+    el('form', { method: 'dialog', onsubmit: async ev => {
+      ev.preventDefault(); go.disabled = true;
+      try {
+        const r = await api('/configs', { method: 'POST', body: { name: name.value.trim(), template: tpl.value } });
+        dlg.close(); dlg.remove(); location.hash = `#/configs/${encodeURIComponent(r.name)}`;
+      } catch (e) { toast(e.message, true); go.disabled = false; }
+    } },
+      el('h2', {}, 'New configuration'),
+      el('div', { class: 'field' }, el('label', { for: 'ctpl' }, 'Scenario'), tpl),
+      el('div', { class: 'field' }, el('label', { for: 'cname' }, 'Name'), name, el('div', { class: 'hint' }, 'Letters, numbers, dot, dash, underscore. Saved as config/<name>.json.')),
+      el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'), go)));
+  document.body.append(dlg); dlg.showModal(); name.focus();
+}
+
+function splitConnectionString(cs) {
+  const m = { endpoint: '', accesskey: '' };
+  for (const part of (cs || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) m[part.slice(0, i).trim().toLowerCase()] = part.slice(i + 1).trim();
+  }
+  return m;
+}
+
+async function viewConfig(name) {
+  const d = await api(`/configs/${encodeURIComponent(name)}`);
+  const c = d.config;
+  c.Assessment = c.Assessment || {}; c.ACS = c.ACS || {}; c.D365 = c.D365 || {}; c.Teams = c.Teams || {};
+  c.Migration = c.Migration || {}; c.Auth = c.Auth || { Method: 'Interactive' };
+  const cs = splitConnectionString(c.ACS.ConnectionString);
+  // Whether a real key is stored on disk. Updated after every save, so a blank field keeps the key
+  // that was just saved instead of falling back to the REPLACE_ME placeholder.
+  let keyStored = cs.accesskey === '********';
+
+  // Field factory bound to a path in the config object.
+  const fields = [];
+  function text(label, obj, key, opts = {}) {
+    const id = `f-${fields.length}`;
+    const input = el('input', { id, type: opts.type || 'text', value: obj[key] ?? '', placeholder: opts.placeholder || '' });
+    fields.push(() => { const v = input.value.trim(); obj[key] = opts.type === 'number' ? (v === '' ? null : Number(v)) : (v === '' && opts.nullIfEmpty ? null : v); });
+    return el('div', { class: `field ${opts.wide ? 'wide' : ''}` }, el('label', { for: id }, label), input, opts.hint ? el('div', { class: 'hint' }, opts.hint) : null);
+  }
+  function check(label, obj, key, onchange) {
+    const input = el('input', { type: 'checkbox', checked: !!obj[key], onchange });
+    fields.push(() => { obj[key] = input.checked; });
+    return el('label', { class: 'check' }, input, label);
+  }
+
+  const endpoint = el('input', { id: 'acs-ep', type: 'url', value: cs.endpoint, placeholder: 'https://<resource>.communication.azure.com/' });
+  const accessKey = el('input', { id: 'acs-key', type: 'password', autocomplete: 'off', placeholder: keyStored ? 'Stored — leave blank to keep' : 'Paste the ACS access key' });
+  const authMethod = el('select', { id: 'auth-m' }, ['Interactive', 'DeviceCode', 'Certificate'].map(m => el('option', { value: m }, { Interactive: 'Interactive (browser sign-in)', DeviceCode: 'Device code (code shown in run log)', Certificate: 'App-only certificate' }[m])));
+  authMethod.value = c.Auth.Method || 'Interactive';
+  const certFields = el('div', { class: 'form-grid' },
+    text('Application (client) ID', c.Auth, 'ClientId', { placeholder: 'GUID of the read-only app registration' }),
+    text('Certificate thumbprint', c.Auth, 'CertificateThumbprint', { hint: 'Certificate must be in the local certificate store (Windows).' }));
+  const syncCert = () => { certFields.hidden = authMethod.value !== 'Certificate'; };
+  authMethod.addEventListener('change', syncCert); syncCert();
+
+  const d365Fields = el('div', { class: 'form-grid' },
+    text('Environment URL', c.D365, 'EnvironmentUrl', { placeholder: 'https://contoso.crm.dynamics.com' }),
+    text('Environment name', c.D365, 'EnvironmentName'));
+  const d365Toggle = check('D365 Contact Center is in scope', c.D365, 'Enabled', e => { d365Fields.hidden = !e.target.checked; });
+  d365Fields.hidden = !c.D365.Enabled;
+
+  const problems = el('div');
+  function showProblems(list) {
+    problems.replaceChildren(list.length
+      ? el('div', { class: 'callout warn' }, el('strong', {}, 'Fix before running:'), el('ul', {}, list.map(p => el('li', {}, p))))
+      : el('div', { class: 'callout ok' }, 'Configuration is ready to run.'));
+  }
+  showProblems(d.problems);
+
+  const saveBtn = el('button', { class: 'primary', type: 'submit' }, 'Save');
+  const runBtn = el('button', { type: 'button', disabled: d.problems.length ? true : null, onclick: async () => {
+    runBtn.disabled = true;
+    try { const { id } = await api('/runs', { method: 'POST', body: { config: name, mode: 'Plan' } }); location.hash = `#/runs/${id}`; }
+    catch (e) { toast(e.message, true); runBtn.disabled = false; }
+  } }, 'Run assessment');
+
+  const form = el('form', { onsubmit: async ev => {
+    ev.preventDefault(); saveBtn.disabled = true;
+    fields.forEach(f => f());
+    c.Auth.Method = authMethod.value;
+    const key = accessKey.value.trim() || (keyStored ? '********' : 'REPLACE_ME');
+    let ep = endpoint.value.trim(); if (ep && !ep.endsWith('/')) ep += '/';
+    c.ACS.ConnectionString = `endpoint=${ep};accesskey=${key}`;
+    try {
+      const r = await api(`/configs/${encodeURIComponent(name)}`, { method: 'PUT', body: c });
+      toast('Saved.'); showProblems(r.problems); runBtn.disabled = !!r.problems.length;
+      keyStored = splitConnectionString(r.config.ACS.ConnectionString).accesskey === '********';
+      accessKey.value = ''; accessKey.placeholder = keyStored ? 'Stored — leave blank to keep' : 'Paste the ACS access key';
+    } catch (e) { toast(e.message, true); }
+    saveBtn.disabled = false;
+  } },
+    el('fieldset', {}, el('legend', {}, 'Customer and tenant'),
+      el('div', { class: 'form-grid' },
+        text('Customer name', c.Assessment, 'CustomerName'),
+        text('Engagement name', c.Assessment, 'EngagementName'),
+        text('Assessment owner', c.Assessment, 'AssessmentOwner'),
+        text('Tenant ID', c, 'TenantId', { placeholder: '00000000-0000-0000-0000-000000000000' }))),
+    el('fieldset', {}, el('legend', {}, 'Sign-in'),
+      el('div', { class: 'form-grid' }, el('div', { class: 'field' }, el('label', { for: 'auth-m' }, 'Method'), authMethod,
+        el('div', { class: 'hint' }, 'All methods request read-only access. Stop if you are asked to approve write permissions.'))),
+      certFields),
+    el('fieldset', {}, el('legend', {}, 'Azure Communication Services'),
+      el('div', { class: 'form-grid' },
+        el('div', { class: 'field' }, el('label', { for: 'acs-ep' }, 'Endpoint'), endpoint),
+        el('div', { class: 'field' }, el('label', { for: 'acs-key' }, 'Access key'), accessKey,
+          el('div', { class: 'hint' }, 'Stored only in config/' + name + ' on this machine. Prefer a read-only rotation plan.')),
+        text('Immutable resource ID', c.ACS, 'ImmutableResourceId', { hint: 'GUID used for the Teams Phone Extensibility association.' }),
+        text('Azure resource ID (ARM)', c.ACS, 'AzureResourceId', { wide: true, hint: 'Full /subscriptions/…/communicationServices/… path. Not the same as the immutable ID.' }),
+        text('Subscription ID', c.ACS, 'SubscriptionId'),
+        text('Phone numbers API version', c.ACS, 'PhoneNumbersApiVersion'),
+        text('SIP routing API version', c.ACS, 'SipRoutingApiVersion'))),
+    el('fieldset', {}, el('legend', {}, 'Dynamics 365'), d365Toggle, d365Fields),
+    el('fieldset', {}, el('legend', {}, 'Migration planning'),
+      el('div', { class: 'form-grid' },
+        text('Resource Account domain', c.Migration, 'ResourceAccountDomain', { placeholder: 'contoso.com' }),
+        text('Resource Account prefix', c.Migration, 'ResourceAccountPrefix'),
+        text('Default Direct Routing target', c.Migration, 'DefaultDirectRoutingTarget'),
+        text('Default Direct Offer target', c.Migration, 'DefaultDirectOfferTarget'),
+        text('Pilot number count', c.Migration, 'PilotNumberCount', { type: 'number' }),
+        text('Cleanup after (days)', c.Migration, 'CleanupAfterDays', { type: 'number' }))),
+    el('fieldset', {}, el('legend', {}, 'Safety flags (locked)'),
+      el('div', { class: 'locked' },
+        el('span', { class: 'badge ok' }, 'Assessment.ReadOnly = true'),
+        el('span', { class: 'badge ok' }, 'Migration.AllowExecution = false'),
+        el('span', { class: 'badge ok' }, 'Porting.ReleaseFromACSBeforeMove = false')),
+      el('p', { class: 'muted' }, 'These are enforced on every save. Provisioning uses a separate, approved input file and is not available in this app.')),
+    el('div', { class: 'actions' }, saveBtn, runBtn));
+
+  render(
+    el('div', { class: 'page-head' },
+      el('div', {}, el('div', {}, el('a', { href: '#/configs' }, '← Configurations')), el('h1', { class: 'mono' }, name),
+        el('div', { class: 'sub' }, c.D365.Enabled ? 'ACS + D365 Contact Center → Teams' : 'ACS → Teams only'))),
+    problems, form);
+}
