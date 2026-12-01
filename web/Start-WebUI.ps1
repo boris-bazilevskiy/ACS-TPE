@@ -23,6 +23,18 @@ if (!(Get-Module -ListAvailable Pode)) {
 }
 Import-Module Pode
 $root = Split-Path -Parent $PSScriptRoot
+
+# Fail early with a clear message if another process (often an earlier web UI) already uses the port.
+$probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+try { $probe.Start() }
+catch {
+    Write-Host "Port $Port on 127.0.0.1 is already in use." -ForegroundColor Red
+    Write-Host 'An earlier web UI may still be running: stop it with Ctrl+C in its window, or start this one on another port:'
+    Write-Host "  ./web/Start-WebUI.ps1 -Port $($Port + 1)"
+    if ($IsMacOS -or $IsLinux) { Write-Host "To see what holds the port: lsof -nP -iTCP:$Port -sTCP:LISTEN" }
+    exit 1
+}
+finally { $probe.Stop() }
 $token = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)).ToLowerInvariant()
 $url = "http://127.0.0.1:$Port/#token=$token"
 
@@ -45,7 +57,8 @@ if (!$NoBrowser) {
 
 Start-PodeServer -Threads 4 -ScriptBlock {
     Add-PodeEndpoint -Address 127.0.0.1 -Port $Port -Protocol Http
-    New-PodeLoggingMethod -Terminal | Enable-PodeErrorLogging
+    $terminalLog = if (Get-Command New-PodeLogTerminalMethod -ErrorAction SilentlyContinue) { New-PodeLogTerminalMethod } else { New-PodeLoggingMethod -Terminal }
+    $terminalLog | Enable-PodeErrorLogging
 
     Set-PodeState -Name Root -Value $root | Out-Null
     Set-PodeState -Name Token -Value $token | Out-Null

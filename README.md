@@ -65,19 +65,7 @@ Get-Module Microsoft.Graph, MicrosoftTeams, Az.Accounts, Az.EventGrid -ListAvail
 
 ### Optional: local web UI
 
-Instead of editing JSON and reading CSVs by hand, you can run steps 4 and the review in a local browser UI. It uses the same scripts and writes the same `output/<run>/` evidence.
-
-```powershell
-Install-Module Pode -Scope CurrentUser
-./web/Start-WebUI.ps1            # opens http://127.0.0.1:8743/#token=… in your browser
-```
-
-- **Local only:** listens on `127.0.0.1`, checks the `Host` header and requires the per-session token from the printed link. Stop it with Ctrl+C.
-- **Configurations:** create from a scenario template and edit in a form. Read-only safety flags are locked on every save. The ACS access key is stored only in `config/<name>.json` and is never sent back to the browser.
-- **Assessments:** each run starts a separate `pwsh` process with a live log. Set `Auth.Method` in the config to `Interactive` (browser sign-in), `DeviceCode` (code shown in the run log) or `Certificate` (app-only: `Auth.ClientId`, `Auth.CertificateThumbprint`).
-- **Dashboard:** safety markers, global gates, migration plan with Ready/Blocked filters, number reconciliation, domains and SBCs, dataset health, customer domain actions, Direct Offer preparation and file downloads.
-- **Generate demo run:** explore the dashboard with synthetic data and no sign-in.
-- **Provisioning is not available in the UI.** Use the approved-input process in step 5.
+You can do steps 4 and the review in a browser on this machine instead of editing JSON and reading CSV files. It runs the same scripts and writes the same evidence. See [Local web UI](#local-web-ui-optional) for setup and a walkthrough.
 
 ## 4. Run read-only assessment
 
@@ -160,6 +148,162 @@ Outputs are written **next to the input**, normally `config/`:
 ## 6. Validate and close
 
 Separately verify Teams Resource Account and number assignment, license, ACS Teams Extension access assignment, Event Grid IncomingCall delivery, application call handling and applicable PSTN/emergency tests. For D365, complete its binding through a separate approved workflow **after** Teams and application validation. Do not release ACS Direct Offer numbers prematurely. Preserve rollback and sanitized change evidence.
+
+## Local web UI (optional)
+
+The web UI is a browser front end for the **read-only** part of the toolkit: creating assessment configs, running assessments and reviewing the results. It runs only on your machine, uses the same PowerShell modules as `Invoke-MigrationAssessment.ps1` and writes the same `output/<run>/` evidence.
+
+It **cannot** provision anything. It never changes Teams, ACS, Event Grid, Microsoft 365 or D365. Provisioning stays a separate, approved command-line step (section 5).
+
+### Requirements
+
+| Need | For | Install |
+|---|---|---|
+| PowerShell 7.2+ | Everything | See section 3 |
+| `Pode` module | The web server | `Install-Module Pode -Scope CurrentUser` |
+| `MicrosoftTeams`, `Microsoft.Graph` | Real assessments | See section 3 |
+| `Az.Accounts` | Real assessments with D365 enabled | See section 3 |
+
+You can try the demo without the Teams, Graph or Az modules. The badges at the top right of the page show which modules are installed: green means installed, amber means missing.
+
+### Start, open and stop
+
+From the toolkit root:
+
+```powershell
+./web/Start-WebUI.ps1
+```
+
+The script prints a link like `http://127.0.0.1:8743/#token=…` and opens it in your default browser.
+
+- **The link is your key.** The part after `#token=` is a random token created each time the server starts. The page needs it to load any data. Don't share the link.
+- **Lost the page or opened a new tab?** Copy the `Open:` link from the terminal again. Each browser tab keeps the token only for that tab.
+- **Restarted the server?** It creates a new token, so use the new link. Old tabs show an *invalid session token* error.
+- **Stop the server** with Ctrl+C in its terminal.
+
+| Option | Use |
+|---|---|
+| `-Port 8750` | Use a different port. The default is 8743. |
+| `-NoBrowser` | Print the link without opening a browser. |
+
+If the port is already in use, usually by an earlier web UI that is still running, the script says so and suggests another port. Stop the old one with Ctrl+C, or start on another port.
+
+### Walkthrough
+
+#### 1. Try it with demo data (optional)
+
+On **Assessments**, select **Generate demo run**. This creates `output/demo-<timestamp>/` from fictional Contoso data, with no sign-in and no network calls. Use it to learn the dashboard or train operators. Demo runs have a **Demo** badge.
+
+#### 2. Create a configuration
+
+1. Open **Configurations** and select **New configuration**.
+2. Choose a scenario: **ACS + D365 Contact Center → Teams**, or **ACS → Teams only**.
+3. Enter a name, for example `contoso-prod`. It's saved as `config/contoso-prod.json`.
+
+#### 3. Fill in the configuration
+
+The form maps to the same fields as `config/config.json`:
+
+| Section | What to enter |
+|---|---|
+| Customer and tenant | Customer name, engagement, owner and **tenant ID** |
+| Sign-in | How the assessment signs in (see below) |
+| Azure Communication Services | Endpoint, **access key**, immutable resource ID, ARM resource ID, subscription ID, API versions |
+| Dynamics 365 | Tick if D365 Contact Center is in scope, then the environment URL |
+| Migration planning | Resource Account domain and prefix, default targets, pilot count, cleanup days |
+| Safety flags | Shown locked. `ReadOnly = true`, `AllowExecution = false` and `ReleaseFromACSBeforeMove = false` are enforced on every save. |
+
+**Sign-in methods** (`Auth.Method` in the JSON). All of them request read-only access. Stop if you are asked to approve write permissions.
+
+| Method | How it works | Best for |
+|---|---|---|
+| Interactive | A browser sign-in window opens for Graph, Teams and, if D365 is enabled, Azure | Your own workstation |
+| Device code | The run log shows a code to enter at the Microsoft device login page | When browser pop-ups don't appear |
+| Certificate | App-only sign-in with `ClientId` and `CertificateThumbprint` | Unattended runs. The certificate must be in the Windows certificate store. |
+
+**ACS access key:**
+- It's stored only in `config/<name>.json` on this machine.
+- It's never sent back to the browser. After you save, the field shows *Stored — leave blank to keep*.
+- Paste a new key only to replace it.
+- `config/*.json` is git-ignored, except the samples.
+
+Select **Save**. A green *Configuration is ready to run* means all required values are present. Otherwise the page lists what to fix.
+
+#### 4. Run an assessment
+
+Select **Run assessment** on the configuration page, or **New assessment** on the Assessments page, then choose:
+
+- **Plan**: the assessment plus the migration plan. This is the usual choice.
+- **Assess**: the assessment only.
+
+The run starts in its own PowerShell process, and the page switches to the **Log** tab. Complete any sign-in prompts: browser windows for Interactive, or the code in the log for Device code. When the run ends, the page reloads with the results. Only one assessment can run at a time.
+
+#### 5. Review the results
+
+Check the top of the run page first:
+
+- **Status:** `Succeeded`, `Running`, `Failed` (the reason is shown) or `Interrupted` (the process stopped unexpectedly).
+- **Safety markers:** a red *Stop: safety marker problem* means `ReadOnly = true` or `ExecutionAllowed = false` is missing. Don't continue.
+- **Summary tiles:** number counts by source, unknown numbers, assessment blockers, plan rows ready, and free Resource Account licenses.
+- **Global gates:** Teams readiness collected, D365 topology, SBC domains verified, and the Teams Phone Resource Account SKU.
+
+Then work through the tabs:
+
+| Tab | Source file | What to check |
+|---|---|---|
+| Migration plan | `Migration-Plan.csv` / `.json` | Filter **Blocked** and resolve each blocker. Search by number, UPN or blocker text. |
+| Number reconciliation | `Number-Reconciliation.csv` | Every number has one source model and target. Investigate `Unknown` and any blocking issue. |
+| Domains & SBC | `Domain-And-FQDN-Readiness.csv` | Required domains are verified, and Teams gateway collisions are expected. |
+| Data collection | `Teams-Readiness-Status.csv`, `D365-Topology-Status.csv` | Every dataset says *Succeeded*. A failed dataset means missing evidence, not success. |
+| Customer actions | `Customer-Domain-Steps.md` | Download and send to the domain/DNS owner. |
+| Direct Offer prep | `DirectOffer-Porting-Package.csv` | Number-move preparation only. It is not a submitted request. |
+| Log | `run.log`, `run.err.log` | Sign-in prompts, progress and errors |
+| Files | Everything in the run folder | Download any evidence file |
+
+Fix the blockers, then run a new assessment. Each run gets its own folder, so earlier evidence is kept. Never edit output files to make something look ready.
+
+#### 6. Continue outside the UI
+
+When the plan is approved, create and approve the provisioning input, then preview and execute it from the command line as described in section 5.
+
+### Where data is stored
+
+| Path | Contents |
+|---|---|
+| `config/<name>.json` | Your configurations, including the ACS access key. Git-ignored. |
+| `output/<run>/` | One folder per run: a timestamp, or `demo-<timestamp>` for demo runs |
+| `output/<run>/config-used.json` | The configuration used for the run, with the access key masked |
+| `output/<run>/run.log`, `run.err.log` | Run output and errors |
+| `output/<run>/run-status.json` | Run status shown in the UI |
+
+Runs started from the command line also appear in the list. They have no log in the UI because their output went to the terminal.
+
+### Security
+
+- Listens on `127.0.0.1` only, so other machines can't connect.
+- Every API call must carry the session token. Requests with an unexpected `Host` header are refused, which blocks DNS-rebinding attacks from other websites.
+- Uses a strict Content Security Policy. Pages load no external scripts, fonts or CDNs.
+- Request names are checked so the API can read and write only inside `config/` and `output/`.
+- The ACS key never leaves this machine and is never returned to the browser.
+
+### Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| *Port … is already in use* | Another web UI is still running. Stop it with Ctrl+C, or start with `-Port 8744`. |
+| *Session link required* or *invalid session token* | Open the latest `Open:` link from the terminal. The token changes on every restart. |
+| *Microsoft.Graph PowerShell SDK is required* (run failed) | Install the modules in section 3, then run again. |
+| Configuration shows *to fix* | Open it and read the list at the top. Common causes: tenant ID missing, or the key still `REPLACE_ME`. |
+| Run stuck on *Running* | Check the **Log** tab for a sign-in prompt or device code. If the process ended unexpectedly, the status changes to *Interrupted*. |
+| Sign-in window doesn't appear | Set **Sign-in** to *Device code* and run again. |
+| A dataset failed in **Data collection** | Read the error, usually a missing role or permission, then fix access and run again. |
+
+### Tests
+
+```powershell
+Invoke-Pester ./tests                      # offline: no tenant or network access
+./tools/New-DemoAssessment.ps1 -OutputPath ./output/demo-manual
+```
 
 **Next:** Follow [Runbook.md](Runbook.md) for gates, stop conditions, troubleshooting, sign-off and rollback.
 
