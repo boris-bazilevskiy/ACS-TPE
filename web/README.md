@@ -43,16 +43,11 @@ The server opens your browser and prints an `Open:` link such as `http://127.0.0
 
 | Startup option | Meaning |
 |---|---|
-| No options | Port `8743`, browser opens, migration execution disabled |
+| No options | Port `8743`, browser opens; migration execution requires an approved successful preview and confirmation |
 | `-Port 8750` | Use another local port |
 | `-NoBrowser` | Print the link without opening a browser |
-| `-EnableMigrationExecution` | Allow the separately confirmed execution workflow; does not execute anything by itself |
 
-To allow live provisioning during an authorized change:
-
-```powershell
-.\web\Start-WebUI.ps1 -EnableMigrationExecution
-```
+Normal startup supports assessment, preview and separately confirmed execution. Starting the server does not execute any migration; no additional startup flag or restart is required to proceed from preview to execution.
 
 Stop the server with **Ctrl+C** in its terminal. A server restart creates a new token: open the newly printed link rather than reusing an old session link. Restart and refresh the browser after updating the toolkit.
 
@@ -66,7 +61,6 @@ Assessment sign-in uses the configuration's **Method**. Migration runs do **not*
 | **Configurations** | Create and save assessment settings |
 | **Migrations** | Prepare a separate provisioning input, preview it and optionally execute an approved preview |
 | Header module badges | Installed module versions; amber indicates a missing module, not a failed tenant permission check |
-| Live execution enabled/disabled | Whether this server instance permits migration execution |
 
 Important boundaries:
 
@@ -251,7 +245,7 @@ Drafts exist only in page memory until reload; the migration page has no **Save*
 
 ### Execute an approved preview
 
-1. During the authorized change, restart the server with `-EnableMigrationExecution` and open its new session link.
+1. Confirm the authorized change window and rollback plan. Use the normal running web UI; no restart is needed to execute a preview.
 2. On Migrations, open the approved successful **Preview** run. Check the tenant, input SHA-256, downloaded input, audit, live number readiness and rollback plan.
 3. Select **Execute approved preview**.
 4. In the confirmation dialog, acknowledge the exact-input/hash, readiness, approval, active-window and rollback checks.
@@ -260,7 +254,7 @@ Drafts exist only in page memory until reload; the migration page has no **Save*
 
 Execution copies the saved Preview input, not the current editor draft. The server verifies preview status, audit mode, matching hashes, input validity, approval status and the typed tenant confirmation. Browser confirmation replaces per-action terminal confirmations.
 
-**Execute approved preview** is unavailable when execution is disabled, the run is not a successful Preview with audit evidence, or that preview has already been used for execution. A successful WhatIf is not eligible. One preview can be used only once, including when execution fails or is interrupted. There is no automatic retry: inspect live state, decide on rollback and create a fresh preview before another attempt.
+**Execute approved preview** is unavailable when the run is not a successful Preview with audit evidence or that preview has already been used for execution. A successful WhatIf is not eligible. One preview can be used only once, including when execution fails or is interrupted. There is no automatic retry: inspect live state, decide on rollback and create a fresh preview before another attempt.
 
 ## Migration Basic fields
 
@@ -359,7 +353,7 @@ In `ACS-Teams-Only`, every `d365Binding` must be `null` or omitted. Changing Sce
 Subscription behavior:
 
 - **ValidateExisting** reads the named subscription and checks IncomingCall event inclusion and the endpoint URL when available. It makes no changes. Inspect the reported status: a missing/mismatched subscription does not necessarily fail the entire run.
-- **CreateIfMissing** requests creation only when the status is Missing and execution is enabled and confirmed. It does not repair an existing mismatched subscription or update a healthy one.
+- **CreateIfMissing** requests creation only when the status is Missing during a confirmed Execute run. It does not repair an existing mismatched subscription or update a healthy one.
 - **UpdateExisting** does not implement updates. If the subscription is not Valid, the script throws and requires a separate approved workflow. This check occurs after Resource Account actions, so an Execute failure can follow earlier changes.
 
 Event Grid status `Valid` is a limited configuration check, not an endpoint handshake or proof of incoming-call delivery.
@@ -446,7 +440,7 @@ The UI listens on loopback only, validates Host headers and requires the session
 | Draft disappears after reload | Drafts are not autosaved; preserve a run's input snapshot before reloading |
 | Application ID / ACS ID mismatch | Match every Resource Account's values to the top-level Application/ACS fields |
 | Reuse requires Object ID | Supply the existing account's verified object GUID; Reuse is not a no-write operation |
-| Execute button disabled | Enable execution at startup, open an unused successful Preview with audit evidence; WhatIf is not sufficient |
+| Execute button disabled | Open an unused successful Preview with audit evidence; WhatIf is not sufficient |
 | Hash mismatch / preview already used | Do not edit saved evidence. Inspect live state and create/reapprove a fresh preview |
 | Expired approval message from an older server | Update/restart the server and reopen its new link. Current code does not block runs on a past expiry date |
 | Succeeded but Event Grid is Missing or a gate is incomplete | Review individual statuses; script completion does not certify migration readiness or completion |

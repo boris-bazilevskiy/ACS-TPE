@@ -663,8 +663,7 @@ async function viewMigrations() {
   };
   render(
     el('div', { class: 'page-head' }, el('div', {}, el('h1', {}, 'Migrations'),
-      el('div', { class: 'sub' }, 'Prepare the separate, authoritative provisioning input. Assessment configurations remain read-only.')),
-    el('span', { class: `badge ${data.executionEnabled ? 'warn' : 'info'}` }, data.executionEnabled ? 'Live execution enabled' : 'Live execution disabled')),
+      el('div', { class: 'sub' }, 'Prepare the separate, authoritative provisioning input. Assessment configurations remain read-only.'))),
     el('div', { class: 'callout warn' }, migrationGates),
     el('div', { class: 'card' },
       el('h2', {}, '1. Prepare and preview'),
@@ -696,7 +695,7 @@ async function viewMigration(id) {
   if (d.run.Kind !== 'Migration') throw new Error('This is not a migration run.');
   const audit = d.provisioningAudit;
   const used = overview.runs.some(r => r.mode === 'Execute' && r.previewId === id);
-  const canExecute = overview.executionEnabled && d.run.Status === 'Succeeded' && d.run.Mode === 'Preview' &&
+  const canExecute = d.run.Status === 'Succeeded' && d.run.Mode === 'Preview' &&
     audit && audit.RunMode === 'Preview' && audit.Executed === false && !used;
   render(...[
     el('div', { class: 'page-head' },
@@ -713,9 +712,7 @@ async function viewMigration(id) {
       el('p', {}, 'Tenant: ', el('code', {}, d.run.TenantId)),
       el('p', {}, 'Input SHA-256: ', el('code', { class: 'hash' }, d.run.InputSha256)),
       el('button', { onclick: () => download(id, 'tpe-provisioning-input.json') }, 'Download exact input'),
-      el('p', {}, !overview.executionEnabled
-        ? 'Execution is disabled. Start the server with -EnableMigrationExecution only during an approved change window.'
-        : used ? 'This preview has already been used for execution. Inspect live state and create a new preview before retrying.'
+      el('p', {}, used ? 'This preview has already been used for execution. Inspect live state and create a new preview before retrying.'
           : 'Execution uses only the saved input of a successful Preview (not WhatIf). Review the downloaded input, its hash, approval and live readiness before confirming. Editing the draft requires a new preview.')),
     audit ? el('div', { class: 'card' },
       el('h2', {}, 'Provisioning audit'),

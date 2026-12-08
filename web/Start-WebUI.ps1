@@ -6,8 +6,7 @@
   Runs on this machine only (127.0.0.1). The API is protected by a random per-session token that is
   passed in the URL fragment and checked on every API call, and by a Host header check that blocks
   DNS rebinding. Assessments run in a separate pwsh process using the same read-only scripts as the
-  command line. Migration previews are enabled by default; live provisioning requires
-  -EnableMigrationExecution and confirmation of an exact successful preview.
+  command line. Live provisioning requires confirmation of an exact successful migration preview.
 .EXAMPLE
   ./web/Start-WebUI.ps1
 .EXAMPLE
@@ -16,8 +15,7 @@
 [CmdletBinding()]
 param(
     [int]$Port = 8743,
-    [switch]$NoBrowser,
-    [switch]$EnableMigrationExecution
+    [switch]$NoBrowser
 )
 $ErrorActionPreference = 'Stop'
 if (!(Get-Module -ListAvailable Pode)) {
@@ -44,7 +42,6 @@ Write-Host ''
 Write-Host 'ACS → Teams Phone Extensibility toolkit – local web UI' -ForegroundColor Cyan
 Write-Host "Open: $url" -ForegroundColor Green
 Write-Host 'The link contains this session''s access token. Do not share it. Press Ctrl+C to stop.'
-if ($EnableMigrationExecution) { Write-Warning 'Migration execution is ENABLED. Approved runs can change Teams and Event Grid.' }
 Write-Host ''
 
 if (!$NoBrowser) {
@@ -66,7 +63,6 @@ Start-PodeServer -Threads 4 -ScriptBlock {
     Set-PodeState -Name Root -Value $root | Out-Null
     Set-PodeState -Name Token -Value $token | Out-Null
     Set-PodeState -Name Port -Value $Port | Out-Null
-    Set-PodeState -Name MigrationExecution -Value ([bool]$EnableMigrationExecution) | Out-Null
 
     foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner', 'TpeProvisioning') {
         Import-PodeModule -Path (Join-Path $root "src/$m.psm1")
@@ -139,7 +135,7 @@ Start-PodeServer -Threads 4 -ScriptBlock {
         catch { Write-PodeJsonResponse -StatusCode 500 -Value @{ error = $_.Exception.Message } }
     }
     Add-PodeRoute -Method Get -Path '/api/migration' -ScriptBlock {
-        try { Write-PodeJsonResponse -Value (Get-MigrationOverview (Get-PodeState -Name Root) (Get-PodeState -Name MigrationExecution)) -Depth 10 }
+        try { Write-PodeJsonResponse -Value (Get-MigrationOverview (Get-PodeState -Name Root)) -Depth 10 }
         catch { Write-PodeJsonResponse -StatusCode 500 -Value @{ error = $_.Exception.Message } }
     }
     Add-PodeRoute -Method Post -Path '/api/migration/validate' -ScriptBlock {
@@ -154,7 +150,7 @@ Start-PodeServer -Threads 4 -ScriptBlock {
             $b = ConvertFrom-RequestBody $WebEvent.Request.Body
             if ([string]$b.mode -notin @('Preview', 'WhatIf', 'Execute')) { throw [ArgumentException]::new('Choose Preview, WhatIf or Execute.') }
             $id = Start-MigrationRun -Root (Get-PodeState -Name Root) -Json ([string]$b.input) -Mode $b.mode `
-                -ExecutionEnabled (Get-PodeState -Name MigrationExecution) -PreviewId ([string]$b.previewId) `
+                -PreviewId ([string]$b.previewId) `
                 -ExpectedHash ([string]$b.expectedHash) -Confirmation ([string]$b.confirmation)
             Write-PodeJsonResponse -Value @{ id = $id }
         }

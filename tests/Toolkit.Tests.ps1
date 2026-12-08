@@ -529,22 +529,20 @@ Describe 'Migration web workflow' {
         $d = Get-RunDetail $kit $id
         $d.run.InputSha256 | Should -Be (Get-FileHash $path -Algorithm SHA256).Hash
         $d.run.Mode | Should -Be 'Preview'
-        $overview = Get-MigrationOverview $kit $false
+        $overview = Get-MigrationOverview $kit
         $overview.runs.Count | Should -Be 1
         $overview.templates.Count | Should -Be 2
-        $overview.executionEnabled | Should -BeFalse
         Should -Invoke Start-Process -ModuleName WebUI -Times 1 -Exactly
     }
-    It 'rejects execution by default, even with a successful preview' {
-        $id = Complete-TestPreview
-        $hash = (Get-RunDetail $kit $id).run.InputSha256
-        { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
-            Should -Throw '*Execution is disabled*'
+    It 'requires a successful preview before execution' {
+        { Start-MigrationRun -Root $kit -Mode Execute -Confirmation "EXECUTE $($spec.tenantId)" } |
+            Should -Throw '*successful preview and its exact input hash*'
+        Should -Invoke Start-Process -ModuleName WebUI -Times 0 -Exactly
     }
     It 'requires successful preview audit evidence, not just a successful status' {
         $id = Complete-TestPreview
         Remove-Item "$kit/output/$id/Teams-TPE-Provisioning-Audit.json"
-        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash 'wrong' } |
+        { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash 'wrong' } |
             Should -Throw '*audit evidence*'
     }
     It 'rejects <PreviewStatus> <PreviewMode> evidence as execution approval' -ForEach @(
@@ -557,16 +555,16 @@ Describe 'Migration web workflow' {
         $st.Status = $PreviewStatus
         $st.Mode = $PreviewMode
         $st | ConvertTo-Json | Set-Content $statusPath
-        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $st.InputSha256 } |
+        { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash $st.InputSha256 } |
             Should -Throw '*successful migration preview*'
     }
     It 'rejects changed preview input and a wrong confirmation' {
         $id = Complete-TestPreview
         $hash = (Get-RunDetail $kit $id).run.InputSha256
-        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash -Confirmation 'yes' } |
+        { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash $hash -Confirmation 'yes' } |
             Should -Throw '*exact tenant ID*'
         Add-Content "$kit/output/$id/tpe-provisioning-input.json" ' '
-        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
+        { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
             Should -Throw '*hash mismatch*'
     }
     It 'allows an expired approval date for <Mode> while keeping execution confirmation' -ForEach @(
@@ -577,9 +575,9 @@ Describe 'Migration web workflow' {
         if ($Mode -eq 'Execute') {
             $previewId = Complete-TestPreview
             $hash = (Get-RunDetail $kit $previewId).run.InputSha256
-            { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $previewId -ExpectedHash $hash -Confirmation 'yes' } |
+            { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $previewId -ExpectedHash $hash -Confirmation 'yes' } |
                 Should -Throw '*exact tenant ID*'
-            $id = Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $previewId -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)"
+            $id = Start-MigrationRun -Root $kit -Mode Execute -PreviewId $previewId -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)"
         }
         else { $id = Start-MigrationRun -Root $kit -Json $json -Mode WhatIf }
         (Get-RunDetail $kit $id).run.Mode | Should -Be $Mode
@@ -587,13 +585,13 @@ Describe 'Migration web workflow' {
     It 'executes only the saved preview and consumes it even when execution fails' {
         $id = Complete-TestPreview
         $hash = (Get-RunDetail $kit $id).run.InputSha256
-        $exec = Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash `
+        $exec = Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash $hash `
             -Confirmation "EXECUTE $($spec.tenantId)" -Json '{"ignored":"never execute replacement input"}'
         [IO.File]::ReadAllText("$kit/output/$exec/tpe-provisioning-input.json") | Should -BeExactly $json
         $st = Get-Content "$kit/output/$exec/run-status.json" -Raw | ConvertFrom-Json -AsHashtable
         $st.Status = 'Failed'
         $st | ConvertTo-Json | Set-Content "$kit/output/$exec/run-status.json"
-        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
+        { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
             Should -Throw '*already been used*'
     }
     It 'shares the assessment run lock and records process launch failures' {

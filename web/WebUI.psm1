@@ -325,12 +325,11 @@ function Test-MigrationInput {
 }
 
 function Get-MigrationOverview {
-    param([string]$Root, [bool]$ExecutionEnabled)
+    param([string]$Root)
     $templates = foreach ($name in 'tpe-provisioning-input.acs-teams-only.sample.json', 'tpe-provisioning-input.sample.json') {
         [ordered]@{ name = $name; input = Get-Content (Get-ToolkitPath $Root templates $name) -Raw }
     }
     [ordered]@{
-        executionEnabled = $ExecutionEnabled
         templates = @($templates)
         runs = @(Get-RunList $Root | Where-Object kind -EQ 'Migration')
     }
@@ -340,7 +339,6 @@ function Start-MigrationRun {
     param(
         [string]$Root, [string]$Json,
         [ValidateSet('Preview', 'WhatIf', 'Execute')][string]$Mode,
-        [bool]$ExecutionEnabled = $false,
         [string]$PreviewId, [string]$ExpectedHash, [string]$Confirmation
     )
     $lock = [Threading.Mutex]::new($false, 'ACS-TPE-WebUI-StartRun')
@@ -353,7 +351,6 @@ function Start-MigrationRun {
         $running = @($runs | Where-Object status -EQ 'Running')
         if ($running.Count) { throw [ArgumentException]::new("Run $($running[0].id) is still running. Wait for it to finish.") }
         if ($Mode -eq 'Execute') {
-            if (!$ExecutionEnabled) { throw [ArgumentException]::new('Execution is disabled. Restart with -EnableMigrationExecution during the approved change window.') }
             if (!$PreviewId -or !$ExpectedHash) { throw [ArgumentException]::new('A successful preview and its exact input hash are required.') }
             $previewPath = Get-ToolkitPath $Root output $PreviewId
             $preview = Get-RunStatus $previewPath

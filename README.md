@@ -66,7 +66,7 @@ Get-Module Microsoft.Graph, MicrosoftTeams, Az.Accounts, Az.EventGrid -ListAvail
 
 ### Optional: local web UI
 
-You can assess, review results and prepare/preview approved provisioning in a browser on this machine. Live provisioning requires an explicit server startup opt-in. It runs the same scripts and writes the same evidence. See the [web UI user guide](web/README.md) for setup, all fields and actions, and assessment/configuration/migration workflows.
+You can assess, review results and prepare/preview approved provisioning in a browser on this machine. Live provisioning requires a successful preview and explicit tenant confirmation. It runs the same scripts and writes the same evidence. See the [web UI user guide](web/README.md) for setup, all fields and actions, and assessment/configuration/migration workflows.
 
 ## 4. Run read-only assessment
 
@@ -218,7 +218,7 @@ Separately verify Teams Resource Account and number assignment, license, ACS Tea
 
 The web UI supports read-only assessments and a separate **Migrations** workflow using `Invoke-TeamsTpeProvisioning.ps1`. It runs only on your machine and stores evidence in `output/<run>/`.
 
-By default, migration execution is disabled: you can validate input, run a live read-only preview or run `-Execute -WhatIf`. Starting the server with `-EnableMigrationExecution` permits approved provisioning of Teams and supported Event Grid subscriptions after a successful preview and explicit tenant confirmation. Assessment safety flags remain locked; this does not enable execution from an assessment config or migration plan.
+You can validate input, run a live read-only preview or run `-Execute -WhatIf`. Approved provisioning of Teams and supported Event Grid subscriptions requires an unused successful preview, matching input hash and explicit tenant confirmation. No separate startup flag is needed. Assessment safety flags remain locked; this does not enable execution from an assessment config or migration plan.
 
 ### Requirements
 
@@ -252,7 +252,6 @@ The script prints a link like `http://127.0.0.1:8743/#token=…` and opens it in
 |---|---|
 | `-Port 8750` | Use a different port. The default is 8743. |
 | `-NoBrowser` | Print the link without opening a browser. |
-| `-EnableMigrationExecution` | Allow execution of an approved successful migration preview. Omit outside the approved change window. |
 
 If the port is already in use, usually by an earlier web UI that is still running, the script says so and suggests another port. Stop the old one with Ctrl+C, or start on another port.
 
@@ -342,12 +341,7 @@ Fix the blockers, then run a new assessment. Each run gets its own folder, so ea
 3. Select **Validate input** for shared JSON Schema and consistency checks. These are not live number-ownership checks. Drafts remain only in page memory until reload; previewing persists the exact input. Do not include credentials or secret-bearing endpoint URLs.
 4. Select **Run preview** and complete Teams sign-in and, for Event Grid, Azure sign-in for the specified tenant/subscription. Review the log and action audit. **Run WhatIf** is also available, but only a successful **Preview** can authorize the execution workflow.
 5. Download the exact saved input and obtain peer approval for its displayed SHA-256. A changed input requires a new preview. The input, log, CSV and audit are saved together under `output/migration-<timestamp>/`, including in preview/WhatIf mode.
-6. During the approved change window, restart the server with execution enabled and open its new session link:
-
-   ```powershell
-   ./web/Start-WebUI.ps1 -EnableMigrationExecution
-   ```
-
+6. Confirm the approved change window and rollback plan before execution. No server restart is needed to move from preview to execution.
 7. Open the approved preview, select **Execute approved preview**, acknowledge the approval/readiness/rollback checks and type `EXECUTE <exact-tenant-id>`. The server rechecks the preview status, audit, input hash and approval status, then executes a new copy of that exact snapshot. Approval expiry dates are not enforced. It does not execute the current editor draft. Browser confirmation replaces per-action terminal confirmations.
 8. Review the action outcomes and evidence. Each preview can be used for execution only once, including if execution fails or is interrupted. There is no automatic retry or rollback: inspect live state before creating a new preview. **Succeeded** means the script completed, not that migration is finished.
 
