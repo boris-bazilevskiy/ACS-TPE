@@ -19,7 +19,6 @@ $ErrorActionPreference = 'Stop'
 function Assert-Value($Value, [string]$Name) {
     if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { throw "Missing required value: $Name" }
 }
-function Test-GuidEqual([string]$Left,[string]$Right) { return ([guid]$Left -eq [guid]$Right) }
 function Wait-ApplicationInstance([string]$Identity,[int]$Seconds=180) {
     $end=(Get-Date).AddSeconds($Seconds)
     do {
@@ -28,19 +27,6 @@ function Wait-ApplicationInstance([string]$Identity,[int]$Seconds=180) {
         Start-Sleep -Seconds 5
     } while((Get-Date)-lt$end)
     throw "Resource Account did not become available within $Seconds seconds: $Identity"
-}
-function Assert-InputConsistency($Spec) {
-    if($Spec.workloadMode -eq 'ACS-Teams-Only'){
-        foreach($ra in $Spec.resourceAccounts){if($null -ne $ra.d365Binding){throw "d365Binding must be null or omitted in ACS-Teams-Only mode for $($ra.userPrincipalName)."}}
-    }
-    if($Spec.changeApproval.status -ne 'Approved'){throw 'changeApproval.status must be Approved.'}
-    if($Spec.changeApproval.expiresAtUtc -and ([datetime]$Spec.changeApproval.expiresAtUtc).ToUniversalTime() -le [datetime]::UtcNow){throw 'The approved change window has expired.'}
-    foreach($ra in $Spec.resourceAccounts){
-        if(-not(Test-GuidEqual $ra.applicationId $Spec.application.applicationId)){throw "ApplicationId mismatch for $($ra.userPrincipalName)."}
-        if([string]$ra.acsImmutableResourceId -ne [string]$Spec.acs.immutableResourceId){throw "ACS immutable Resource ID mismatch for $($ra.userPrincipalName)."}
-        if($ra.operation -eq 'Reuse' -and -not $ra.objectId){throw "objectId is required when operation=Reuse for $($ra.userPrincipalName)."}
-        if($ra.phoneAssignment.phoneNumberType -eq 'DirectRouting' -and -not $ra.phoneAssignment.voiceRoutingPolicy){Write-Warning "No voiceRoutingPolicy is specified for Direct Routing Resource Account $($ra.userPrincipalName)."}
-    }
 }
 # Runs one tenant-changing action and records what really happened, so -WhatIf, preview and declined
 # confirmations are never reported as executed. Returns $true only when the action ran.
@@ -86,9 +72,9 @@ function New-RequestedEventGridSubscription($Spec) {
 if(!(Test-Path $InputPath)){throw "Input file not found: $InputPath"}
 if(!(Test-Path $SchemaPath)){throw "Schema file not found: $SchemaPath"}
 $json=Get-Content $InputPath -Raw
-if(Get-Command Test-Json -ErrorAction SilentlyContinue){if(-not(Test-Json -Json $json -SchemaFile $SchemaPath)){throw 'Provisioning input failed JSON Schema validation.'}}
+Import-Module (Join-Path $PSScriptRoot 'src/TpeProvisioning.psm1') -Force
+Assert-TpeProvisioningInput -Json $json -SchemaPath $SchemaPath
 $inputData=$json|ConvertFrom-Json
-Assert-InputConsistency $inputData
 
 Write-Host "Authoritative input: $((Resolve-Path $InputPath).Path)"
 Write-Host "Plan approval: $($inputData.changeApproval.planId) / $($inputData.changeApproval.changeReference)"

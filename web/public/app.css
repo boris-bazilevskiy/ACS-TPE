@@ -114,6 +114,12 @@ tbody tr.clickable:hover, tbody tr.clickable:focus-within { background: var(--su
 a.row-link { color: var(--accent); font-weight: 600; text-decoration: none; }
 a.row-link:hover, a.row-link:focus-visible { text-decoration: underline; }
 td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.hash { overflow-wrap: anywhere; }
+#migration-input { tab-size: 2; }
+#migration-basic .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
+.migration-source-controls { margin-bottom: 8px; }
+.migration-template-load { margin-top: 8px; }
+#migration-view-switch button.active { background: var(--surface-2); font-weight: 600; }
 td.blocker { color: var(--bad); }
 
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 20px 0 16px; overflow-x: auto; }

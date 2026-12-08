@@ -20,7 +20,7 @@ Start here to assess ACS telephony, review migration readiness and optionally pr
 | `schema/` | JSON Schema for the provisioning input; see [schema/README.md](schema/README.md) and [schema/AUTHORITY.md](schema/AUTHORITY.md) |
 | `output/` | Timestamped assessment evidence (`output/<timestamp>/`) |
 | `src/AssessmentRunner.psm1` | Orchestrates the read-only assessment and writes the consolidated readiness report; shared by the CLI and the web UI |
-| `web/` | Optional local web UI (`Start-WebUI.ps1`) for configs, assessments and the results dashboard |
+| `web/` | Optional local web UI (`Start-WebUI.ps1`) for configs, assessments, approved migration provisioning and results; see the [web UI guide](web/README.md) |
 | `tools/New-DemoAssessment.ps1` | Generates a demo run from synthetic data, with no tenant or network access |
 | `tests/` | Offline Pester tests (`Invoke-Pester ./tests`) and the ACS-to-Teams-only reconciliation test |
 
@@ -66,7 +66,7 @@ Get-Module Microsoft.Graph, MicrosoftTeams, Az.Accounts, Az.EventGrid -ListAvail
 
 ### Optional: local web UI
 
-You can do steps 4 and the review in a browser on this machine instead of editing JSON and reading CSV files. It runs the same scripts and writes the same evidence. See [Local web UI](#local-web-ui-optional) for setup and a walkthrough.
+You can assess, review results and prepare/preview approved provisioning in a browser on this machine. Live provisioning requires an explicit server startup opt-in. It runs the same scripts and writes the same evidence. See the [web UI user guide](web/README.md) for setup, all fields and actions, and assessment/configuration/migration workflows.
 
 ## 4. Run read-only assessment
 
@@ -177,7 +177,7 @@ Copy-Item ./templates/tpe-provisioning-input.sample.json ./config/tpe-provisioni
 # Copy-Item ./templates/tpe-provisioning-input.acs-teams-only.sample.json ./config/tpe-provisioning-input.json
 ```
 
-Edit the full JSON. Verify tenant and `changeApproval` (approved, unexpired), the **actual customer Call Automation/CCaaS application ID**, ACS immutable resource ID and separate Azure ARM resource ID, Resource Account identities, E.164 numbers, Teams number types, policies, emergency locations and Event Grid endpoint/ownership. Prefer `ValidateExisting` for a healthy existing IncomingCall subscription; do not create duplicates.
+Edit the full JSON. Verify tenant and `changeApproval` (approved), the **actual customer Call Automation/CCaaS application ID**, ACS immutable resource ID and separate Azure ARM resource ID, Resource Account identities, E.164 numbers, Teams number types, policies, emergency locations and Event Grid endpoint/ownership. Prefer `ValidateExisting` for a healthy existing IncomingCall subscription; do not create duplicates. `expiresAtUtc` is optional approval metadata: a past date does not block Preview, WhatIf or Execute. Operators remain responsible for confirming approval and the actual change window.
 
 Validate and approve the **exact** input and hash:
 
@@ -214,9 +214,11 @@ Separately verify Teams Resource Account and number assignment, license, ACS Tea
 
 ## Local web UI (optional)
 
-The web UI is a browser front end for the **read-only** part of the toolkit: creating assessment configs, running assessments and reviewing the results. It runs only on your machine, uses the same PowerShell modules as `Invoke-MigrationAssessment.ps1` and writes the same `output/<run>/` evidence.
+**Complete reference:** [Web UI user guide](web/README.md) - all fields and actions, step-by-step workflows, Basic/JSON editing, Update versus Reuse, D365 binding, implementation limits and troubleshooting.
 
-It **cannot** provision anything. It never changes Teams, ACS, Event Grid, Microsoft 365 or D365. Provisioning stays a separate, approved command-line step (section 5).
+The web UI supports read-only assessments and a separate **Migrations** workflow using `Invoke-TeamsTpeProvisioning.ps1`. It runs only on your machine and stores evidence in `output/<run>/`.
+
+By default, migration execution is disabled: you can validate input, run a live read-only preview or run `-Execute -WhatIf`. Starting the server with `-EnableMigrationExecution` permits approved provisioning of Teams and supported Event Grid subscriptions after a successful preview and explicit tenant confirmation. Assessment safety flags remain locked; this does not enable execution from an assessment config or migration plan.
 
 ### Requirements
 
@@ -226,6 +228,8 @@ It **cannot** provision anything. It never changes Teams, ACS, Event Grid, Micro
 | `Pode` module | The web server | `Install-Module Pode -Scope CurrentUser` |
 | `MicrosoftTeams`, `Microsoft.Graph` | Real assessments | See section 3 |
 | `Az.Accounts` | Real assessments with D365 enabled | See section 3 |
+| `MicrosoftTeams` | Migration preview and execution | See section 3 |
+| `Az.Accounts`, `Az.EventGrid` | Migration runs using Event Grid | See section 3 |
 
 You can try the demo without the Teams, Graph or Az modules. The badges at the top right of the page show which modules are installed: green means installed, amber means missing.
 
@@ -248,6 +252,7 @@ The script prints a link like `http://127.0.0.1:8743/#token=…` and opens it in
 |---|---|
 | `-Port 8750` | Use a different port. The default is 8743. |
 | `-NoBrowser` | Print the link without opening a browser. |
+| `-EnableMigrationExecution` | Allow execution of an approved successful migration preview. Omit outside the approved change window. |
 
 If the port is already in use, usually by an earlier web UI that is still running, the script says so and suggests another port. Stop the old one with Ctrl+C, or start on another port.
 
@@ -301,7 +306,7 @@ Select **Run assessment** on the configuration page, or **New assessment** on th
 - **Assess**: the assessment and license readiness, without a plan.
 - **Licensing only**: license readiness alone. It needs only the tenant ID and sign-in, so it works on a configuration without ACS details. The configuration page also has a **Run licensing only** button.
 
-The run starts in its own PowerShell process, and the page switches to the **Log** tab. Complete any sign-in prompts: browser windows for Interactive, or the code in the log for Device code. When the run ends, the page reloads with the results. Only one assessment can run at a time.
+The run starts in its own PowerShell process, and the page switches to the **Log** tab. Complete any sign-in prompts: browser windows for Interactive, or the code in the log for Device code. When the run ends, the page reloads with the results. Only one assessment or migration can run at a time.
 
 #### 5. Review the results
 
@@ -330,9 +335,23 @@ Then work through the tabs:
 
 Fix the blockers, then run a new assessment. Each run gets its own folder, so earlier evidence is kept. Never edit output files to make something look ready.
 
-#### 6. Continue outside the UI
+#### 6. Prepare, preview and execute an approved migration
 
-When the plan is approved, create and approve the provisioning input, then preview and execute it from the command line as described in section 5.
+1. Obtain the approvals in section 5. Open **Migrations** (or **Prepare migration** on a completed, non-demo plan).
+2. Import your provisioning JSON, or load the ACS-only / ACS + D365 template. **Basic** (the default) uses the same grouped fields and styling as Configurations, with tenant, change approval, application, ACS, Resource Accounts and Event Grid sections. Add/remove Resource Accounts as needed. Switch to **JSON** for the complete authoritative input, including advanced filters and validation settings. Both views edit the same draft; switching views preserves unexposed settings and makes no changes by itself. Invalid JSON stays in JSON view with an error instead of being discarded. Replace all example values. The UI never infers approval from assessment readiness or automatically promotes assessment configuration into provisioning input. A past `expiresAtUtc` date is not a run blocker.
+3. Select **Validate input** for shared JSON Schema and consistency checks. These are not live number-ownership checks. Drafts remain only in page memory until reload; previewing persists the exact input. Do not include credentials or secret-bearing endpoint URLs.
+4. Select **Run preview** and complete Teams sign-in and, for Event Grid, Azure sign-in for the specified tenant/subscription. Review the log and action audit. **Run WhatIf** is also available, but only a successful **Preview** can authorize the execution workflow.
+5. Download the exact saved input and obtain peer approval for its displayed SHA-256. A changed input requires a new preview. The input, log, CSV and audit are saved together under `output/migration-<timestamp>/`, including in preview/WhatIf mode.
+6. During the approved change window, restart the server with execution enabled and open its new session link:
+
+   ```powershell
+   ./web/Start-WebUI.ps1 -EnableMigrationExecution
+   ```
+
+7. Open the approved preview, select **Execute approved preview**, acknowledge the approval/readiness/rollback checks and type `EXECUTE <exact-tenant-id>`. The server rechecks the preview status, audit, input hash and approval status, then executes a new copy of that exact snapshot. Approval expiry dates are not enforced. It does not execute the current editor draft. Browser confirmation replaces per-action terminal confirmations.
+8. Review the action outcomes and evidence. Each preview can be used for execution only once, including if execution fails or is interrupted. There is no automatic retry or rollback: inspect live state before creating a new preview. **Succeeded** means the script completed, not that migration is finished.
+
+The script's existing scope still applies: number moves/porting, license assignment, Teams Extension access assignment, endpoint handshake, IncomingCall and PSTN/emergency tests, and D365 binding remain separate approved gates (section 6). No ACS numbers are released by this workflow.
 
 ### Where data is stored
 
@@ -343,6 +362,8 @@ When the plan is approved, create and approve the provisioning input, then previ
 | `output/<run>/config-used.json` | The configuration used for the run, with the access key masked |
 | `output/<run>/run.log`, `run.err.log` | Run output and errors |
 | `output/<run>/run-status.json` | Run status shown in the UI |
+| `output/migration-<timestamp>/tpe-provisioning-input.json` | Exact authoritative input for a migration run, preserved with its SHA-256 |
+| `output/migration-<timestamp>/Teams-TPE-Provisioning-*` | Provisioning result CSV and action audit JSON |
 
 Runs started from the command line also appear in the list, with their real outcome from `run-status.json`. They have no log in the UI because their output went to the terminal. Folders from older toolkit versions have no status file; they show as *Succeeded* only when every expected evidence file exists, and as *Incomplete* otherwise.
 

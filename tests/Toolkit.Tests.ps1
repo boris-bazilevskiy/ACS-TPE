@@ -4,7 +4,7 @@
 
 BeforeAll {
     $script:root = Split-Path -Parent $PSScriptRoot
-    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner') {
+    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner', 'TpeProvisioning') {
         Import-Module "$root/src/$m.psm1" -Force -DisableNameChecking
     }
     Import-Module "$root/web/WebUI.psm1" -Force -DisableNameChecking
@@ -493,6 +493,154 @@ Describe 'Incomplete evidence is not read as none (Copilot review, PR #2)' {
     }
 }
 
+Describe 'Migration web workflow' {
+    BeforeAll {
+        function Complete-TestPreview {
+            $id = Start-MigrationRun -Root $kit -Json $json -Mode Preview
+            $dir = Join-Path $kit "output/$id"
+            $st = Get-Content "$dir/run-status.json" -Raw | ConvertFrom-Json -AsHashtable
+            $st.Status = 'Succeeded'
+            $st | ConvertTo-Json | Set-Content "$dir/run-status.json"
+            @{ RunMode = 'Preview'; Executed = $false; InputSha256 = $st.InputSha256 } |
+                ConvertTo-Json | Set-Content "$dir/Teams-TPE-Provisioning-Audit.json"
+            $id
+        }
+    }
+    BeforeEach {
+        $kit = Join-Path $TestDrive ([guid]::NewGuid().Guid)
+        New-Item -ItemType Directory "$kit/config", "$kit/output", "$kit/schema", "$kit/templates" | Out-Null
+        Copy-Item "$root/schema/tpe-provisioning-input.schema.json" "$kit/schema/"
+        Copy-Item "$root/templates/tpe-provisioning-input*.json" "$kit/templates/"
+        $spec = Get-Content "$root/templates/tpe-provisioning-input.acs-teams-only.sample.json" -Raw | ConvertFrom-Json -AsHashtable
+        $spec.changeApproval.expiresAtUtc = [datetime]::UtcNow.AddDays(1).ToString('o')
+        $json = $spec | ConvertTo-Json -Depth 20
+        Mock Start-Process { } -ModuleName WebUI
+    }
+    It 'validates schema and shared business rules without starting a process' {
+        { Test-MigrationInput $kit '{}' } | Should -Throw '*Invalid provisioning input*'
+        $spec.resourceAccounts[0].applicationId = '99999999-9999-4999-8999-999999999999'
+        { Test-MigrationInput $kit ($spec | ConvertTo-Json -Depth 20) } | Should -Throw '*ApplicationId mismatch*'
+        Should -Invoke Start-Process -ModuleName WebUI -Times 0 -Exactly
+    }
+    It 'preserves exact input bytes and exposes migrations separately from assessments' {
+        $id = Start-MigrationRun -Root $kit -Json $json -Mode Preview
+        $path = "$kit/output/$id/tpe-provisioning-input.json"
+        [IO.File]::ReadAllText($path) | Should -BeExactly $json
+        $d = Get-RunDetail $kit $id
+        $d.run.InputSha256 | Should -Be (Get-FileHash $path -Algorithm SHA256).Hash
+        $d.run.Mode | Should -Be 'Preview'
+        $overview = Get-MigrationOverview $kit $false
+        $overview.runs.Count | Should -Be 1
+        $overview.templates.Count | Should -Be 2
+        $overview.executionEnabled | Should -BeFalse
+        Should -Invoke Start-Process -ModuleName WebUI -Times 1 -Exactly
+    }
+    It 'rejects execution by default, even with a successful preview' {
+        $id = Complete-TestPreview
+        $hash = (Get-RunDetail $kit $id).run.InputSha256
+        { Start-MigrationRun -Root $kit -Mode Execute -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
+            Should -Throw '*Execution is disabled*'
+    }
+    It 'requires successful preview audit evidence, not just a successful status' {
+        $id = Complete-TestPreview
+        Remove-Item "$kit/output/$id/Teams-TPE-Provisioning-Audit.json"
+        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash 'wrong' } |
+            Should -Throw '*audit evidence*'
+    }
+    It 'rejects <PreviewStatus> <PreviewMode> evidence as execution approval' -ForEach @(
+        @{ PreviewStatus = 'Succeeded'; PreviewMode = 'WhatIf' },
+        @{ PreviewStatus = 'Failed'; PreviewMode = 'Preview' }
+    ) {
+        $id = Complete-TestPreview
+        $statusPath = "$kit/output/$id/run-status.json"
+        $st = Get-Content $statusPath -Raw | ConvertFrom-Json -AsHashtable
+        $st.Status = $PreviewStatus
+        $st.Mode = $PreviewMode
+        $st | ConvertTo-Json | Set-Content $statusPath
+        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $st.InputSha256 } |
+            Should -Throw '*successful migration preview*'
+    }
+    It 'rejects changed preview input and a wrong confirmation' {
+        $id = Complete-TestPreview
+        $hash = (Get-RunDetail $kit $id).run.InputSha256
+        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash -Confirmation 'yes' } |
+            Should -Throw '*exact tenant ID*'
+        Add-Content "$kit/output/$id/tpe-provisioning-input.json" ' '
+        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
+            Should -Throw '*hash mismatch*'
+    }
+    It 'allows an expired approval date for <Mode> while keeping execution confirmation' -ForEach @(
+        @{ Mode = 'WhatIf' }, @{ Mode = 'Execute' }
+    ) {
+        $spec.changeApproval.expiresAtUtc = '2020-01-01T00:00:00Z'
+        $json = $spec | ConvertTo-Json -Depth 20
+        if ($Mode -eq 'Execute') {
+            $previewId = Complete-TestPreview
+            $hash = (Get-RunDetail $kit $previewId).run.InputSha256
+            { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $previewId -ExpectedHash $hash -Confirmation 'yes' } |
+                Should -Throw '*exact tenant ID*'
+            $id = Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $previewId -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)"
+        }
+        else { $id = Start-MigrationRun -Root $kit -Json $json -Mode WhatIf }
+        (Get-RunDetail $kit $id).run.Mode | Should -Be $Mode
+    }
+    It 'executes only the saved preview and consumes it even when execution fails' {
+        $id = Complete-TestPreview
+        $hash = (Get-RunDetail $kit $id).run.InputSha256
+        $exec = Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash `
+            -Confirmation "EXECUTE $($spec.tenantId)" -Json '{"ignored":"never execute replacement input"}'
+        [IO.File]::ReadAllText("$kit/output/$exec/tpe-provisioning-input.json") | Should -BeExactly $json
+        $st = Get-Content "$kit/output/$exec/run-status.json" -Raw | ConvertFrom-Json -AsHashtable
+        $st.Status = 'Failed'
+        $st | ConvertTo-Json | Set-Content "$kit/output/$exec/run-status.json"
+        { Start-MigrationRun -Root $kit -Mode Execute -ExecutionEnabled $true -PreviewId $id -ExpectedHash $hash -Confirmation "EXECUTE $($spec.tenantId)" } |
+            Should -Throw '*already been used*'
+    }
+    It 'shares the assessment run lock and records process launch failures' {
+        $id = Start-MigrationRun -Root $kit -Json $json -Mode WhatIf
+        { Start-MigrationRun -Root $kit -Json $json -Mode Preview } | Should -Throw '*still running*'
+        $st = Get-Content "$kit/output/$id/run-status.json" -Raw | ConvertFrom-Json -AsHashtable
+        $st.Status = 'Succeeded'
+        $st | ConvertTo-Json | Set-Content "$kit/output/$id/run-status.json"
+        Mock Start-Process { throw 'launch failed' } -ModuleName WebUI
+        { Start-MigrationRun -Root $kit -Json $json -Mode Preview } | Should -Throw '*launch failed*'
+        $failed = @(Get-RunList $kit | Where-Object status -EQ 'Failed')
+        $failed.Count | Should -Be 1
+        (Get-RunDetail $kit $failed[0].id).run.Error | Should -Be 'launch failed'
+    }
+    It 'records a failed child process persistently without contacting any service' {
+        New-Item -ItemType Directory "$kit/web" | Out-Null
+        Copy-Item "$root/web/Start-MigrationRun.ps1" "$kit/web/"
+        $id = Start-MigrationRun -Root $kit -Json $json -Mode Preview
+        Add-Content "$kit/output/$id/tpe-provisioning-input.json" ' '
+        & (Get-Process -Id $PID).Path -NoProfile -File "$kit/web/Start-MigrationRun.ps1" -OutputPath "$kit/output/$id" -Mode Preview 6>$null
+        $LASTEXITCODE | Should -Be 1
+        $d = Get-RunDetail $kit $id
+        $d.run.Status | Should -Be 'Failed'
+        $d.run.Error | Should -BeLike '*hash changed*'
+        $d.run.CompletedAtUtc | Should -Not -BeNullOrEmpty
+    }
+    It 'passes <Mode> flags to the existing provisioning entry point and records completion' -ForEach @(
+        @{ Mode = 'Preview' }, @{ Mode = 'WhatIf' }, @{ Mode = 'Execute' }
+    ) {
+        New-Item -ItemType Directory "$kit/web" | Out-Null
+        Copy-Item "$root/web/Start-MigrationRun.ps1" "$kit/web/"
+        @'
+[CmdletBinding(SupportsShouldProcess)]
+param([string]$InputPath, [switch]$Execute)
+$mode = if (!$Execute) { 'Preview' } elseif ($WhatIfPreference) { 'WhatIf' } else { 'Execute' }
+Set-Content (Join-Path (Split-Path $InputPath) 'observed-mode.txt') $mode -WhatIf:$false -Confirm:$false
+'@ | Set-Content "$kit/Invoke-TeamsTpeProvisioning.ps1"
+        $spec.eventGrid.deliveryMode = 'DirectWebhook'
+        $json = $spec | ConvertTo-Json -Depth 20
+        $id = Start-MigrationRun -Root $kit -Json $json -Mode Preview
+        & (Get-Process -Id $PID).Path -NoProfile -File "$kit/web/Start-MigrationRun.ps1" -OutputPath "$kit/output/$id" -Mode $Mode 6>$null
+        $LASTEXITCODE | Should -Be 0
+        (Get-Content "$kit/output/$id/observed-mode.txt").Trim() | Should -Be $Mode
+        (Get-RunDetail $kit $id).run.Status | Should -Be 'Succeeded'
+    }
+}
+
 Describe 'Provisioning script' {
     BeforeAll {
         function New-TestInput([scriptblock]$Mutate) {
@@ -517,6 +665,7 @@ Describe 'Provisioning script' {
             if (!(Get-Command $cmd -ErrorAction SilentlyContinue)) { New-Item "function:global:$cmd" -Value { } -Force | Out-Null }
         }
         Mock Import-Module { } -ParameterFilter { $Name -eq 'MicrosoftTeams' }
+        Mock Import-Module { } -ParameterFilter { $Name -like '*TpeProvisioning.psm1' }
         Mock Connect-MicrosoftTeams { }
         Mock Get-CsOnlineApplicationInstance { $global:TpeTestState.RA }
         Mock New-CsOnlineApplicationInstance { $global:TpeTestState.RA = [pscustomobject]@{ ObjectId = [guid]::NewGuid().Guid } }
@@ -532,9 +681,16 @@ Describe 'Provisioning script' {
         Should -Invoke New-CsOnlineApplicationInstance -Times 0 -Exactly
         (Import-Csv (Join-Path (Split-Path $p) 'Teams-TPE-Provisioning-Result.csv')).RunMode | Should -Be 'Preview'
     }
-    It 'rejects an expired approval' {
+    It 'does not block an expired approval date in <RunMode> mode' -ForEach @(
+        @{ RunMode = 'Preview'; Execute = $false; Simulate = $false },
+        @{ RunMode = 'WhatIf'; Execute = $true; Simulate = $true },
+        @{ RunMode = 'Execute'; Execute = $true; Simulate = $false }
+    ) {
         $p = New-TestInput { param($j) $j.changeApproval.expiresAtUtc = '2020-01-01T00:00:00Z' }
-        { & $script -InputPath $p 6>$null 3>$null } | Should -Throw '*expired*'
+        & $script -InputPath $p -Execute:$Execute -WhatIf:$Simulate -Confirm:$false 6>$null 3>$null
+        $audit = Get-Content (Join-Path (Split-Path $p) 'Teams-TPE-Provisioning-Audit.json') -Raw | ConvertFrom-Json
+        $audit.RunMode | Should -Be $RunMode
+        $audit.Executed | Should -Be ($Execute -and !$Simulate)
     }
     It 'rejects an application ID mismatch' {
         $p = New-TestInput { param($j) $j.resourceAccounts[0].applicationId = '99999999-9999-4999-8999-999999999999' }

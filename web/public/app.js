@@ -165,6 +165,8 @@ async function route() {
     if (parts[0] === 'runs' && parts[1]) await viewRun(parts[1]);
     else if (parts[0] === 'configs' && parts[1]) await viewConfig(parts[1]);
     else if (parts[0] === 'configs') await viewConfigs();
+    else if (parts[0] === 'migrations' && parts[1]) await viewMigration(parts[1]);
+    else if (parts[0] === 'migrations') await viewMigrations();
     else await viewRuns();
   } catch (e) {
     render(el('div', { class: 'callout bad' }, e.message));
@@ -292,7 +294,9 @@ async function viewRun(id) {
         s.AssessmentScenario ? el('span', { class: 'badge' }, s.AssessmentScenario) : null,
         d.run.ConfigName ? el('span', { class: 'muted' }, `config: ${d.run.ConfigName}`) : null,
         s.GeneratedAtUtc ? el('span', { class: 'muted' }, `generated ${fmtDate(s.GeneratedAtUtc)}`) : null)),
-    el('div', { class: 'actions' }, el('button', { onclick: () => route() }, 'Refresh')));
+    el('div', { class: 'actions' },
+      d.plan && status === 'Succeeded' && !d.run.Demo ? el('a', { href: '#/migrations', class: 'btn' }, 'Prepare migration') : null,
+      el('button', { onclick: () => route() }, 'Refresh')));
 
   // Safety markers — the runbook says stop if either is missing or unexpected.
   const safetyIssues = [];
@@ -451,6 +455,315 @@ async function viewRun(id) {
   }
 }
 
+const migrationGates = 'This provisions Resource Accounts, app/ACS associations, number assignments, routing policies and supported Event Grid creation only. Number moves/porting, licensing, Teams Extension access, endpoint handshake, IncomingCall tests, PSTN/emergency validation, rollback approval and D365 binding remain separate gates. Never release ACS numbers before a move completes.';
+let migrationDraft = null;
+let migrationEditorView = 'Basic';
+
+function migrationBasicView(spec, onChange) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('Provisioning input must be a JSON object.');
+  const host = el('div');
+  let fieldId = 0;
+  const get = path => {
+    let value = spec;
+    for (const key of path) {
+      if (value === undefined || value === null) return undefined;
+      if (typeof value !== 'object' || (Array.isArray(value) && typeof key !== 'number')) {
+        throw new Error(`${path.join('.')} has an invalid parent. Correct it in JSON view.`);
+      }
+      value = value[key];
+    }
+    return value;
+  };
+  const set = (path, value) => {
+    let target = spec;
+    for (const key of path.slice(0, -1)) target = target[key] ??= {};
+    target[path.at(-1)] = value;
+    onChange(spec);
+  };
+  function field(label, path, opts = {}) {
+    const id = `migration-f-${fieldId++}`;
+    const value = get(path);
+    const input = opts.values
+      ? el('select', { id }, el('option', { value: '' }, 'Select...'),
+        [...new Set([...opts.values, ...(value ? [value] : [])])].map(v => el('option', { value: v }, opts.names?.[v] || v)))
+      : el('input', { id, type: opts.type || 'text', placeholder: opts.placeholder || '' });
+    input.value = value ?? '';
+    input.addEventListener(opts.values ? 'change' : 'input', () => {
+      const v = input.value;
+      set(path, opts.type === 'number' ? (v === '' ? null : Number(v)) : v === '' && opts.nullable ? null : v);
+    });
+    return el('div', { class: `field ${opts.wide ? 'wide' : ''}` },
+      el('label', { for: id }, label), input, opts.hint ? el('div', { class: 'hint' }, opts.hint) : null);
+  }
+  const group = (title, ...fields) => el('fieldset', {}, el('legend', {}, title), el('div', { class: 'form-grid' }, fields));
+  function draw() {
+    fieldId = 0;
+    const accounts = spec.resourceAccounts ?? [];
+    if (!Array.isArray(accounts) || accounts.some(a => !a || typeof a !== 'object' || Array.isArray(a))) {
+      throw new Error('resourceAccounts must be an array of objects. Correct it in JSON view.');
+    }
+    host.replaceChildren(
+      group('Customer and tenant',
+        field('Tenant ID', ['tenantId'], { placeholder: '00000000-0000-0000-0000-000000000000' }),
+        field('Scenario', ['workloadMode'], {
+          values: ['ACS-Teams-Only', 'ACS-D365-Teams'],
+          names: { 'ACS-Teams-Only': 'ACS → Teams only', 'ACS-D365-Teams': 'ACS + D365 Contact Center → Teams' }
+        })),
+      group('Change approval',
+        field('Plan ID', ['changeApproval', 'planId']),
+        field('Change reference', ['changeApproval', 'changeReference']),
+        field('Approval status', ['changeApproval', 'status'], { values: ['Approved'] }),
+        field('Approved by', ['changeApproval', 'approvedBy']),
+        field('Approved at (UTC)', ['changeApproval', 'approvedAtUtc'], { placeholder: '2026-12-08T10:00:00Z' }),
+        field('Expires at (UTC)', ['changeApproval', 'expiresAtUtc'], {
+          nullable: true, hint: 'Optional record only. Past expiry dates do not block Preview, WhatIf or Execute.'
+        })),
+      group('Application',
+        field('Application (client) ID', ['application', 'applicationId']),
+        field('Display name', ['application', 'displayName']),
+        field('Application type', ['application', 'applicationType'], { values: ['CallAutomation', 'D365ContactCenter', 'ThirdPartyCCaaS'] }),
+        field('Owner', ['application', 'owner'], { nullable: true }),
+        field('Notes', ['application', 'notes'], { nullable: true, wide: true })),
+      group('Azure Communication Services',
+        field('Endpoint', ['acs', 'endpoint'], { type: 'url' }),
+        field('Immutable resource ID', ['acs', 'immutableResourceId'], { hint: 'GUID used for the Teams Phone Extensibility association.' }),
+        field('Azure resource ID (ARM)', ['acs', 'azureResourceId'], { nullable: true, wide: true, hint: 'Full /subscriptions/.../communicationServices/... path. Not the same as the immutable ID.' }),
+        field('Subscription ID', ['acs', 'subscriptionId'], { nullable: true }),
+        field('Teams Extension access assignment', ['acs', 'teamsExtensionAccessAssignment', 'mode'], { values: ['ValidateOnly', 'CreateIfMissing'] }),
+        field('Teams Extension API version', ['acs', 'teamsExtensionAccessAssignment', 'apiVersion'])),
+      el('fieldset', {}, el('legend', {}, 'Resource Accounts'),
+        el('p', { class: 'muted' }, 'Application and ACS IDs must match the values above. License assignment and D365 binding remain separate validation gates.'),
+        accounts.map((account, i) => {
+          const path = (...keys) => ['resourceAccounts', i, ...keys];
+          const binding = el('div', { hidden: !account.d365Binding }, group('Dynamics 365',
+            field('Environment URL', path('d365Binding', 'environmentUrl'), { type: 'url' }),
+            field('Phone number record ID', path('d365Binding', 'phoneNumberRecordId')),
+            field('Workstream ID', path('d365Binding', 'workstreamId'), { nullable: true }),
+            field('Queue ID', path('d365Binding', 'queueId'), { nullable: true }),
+            field('Binding mode', path('d365Binding', 'bindingMode'), { values: ['ValidateOnly', 'UpdateAfterTeamsValidation'] })));
+          return el('fieldset', {}, el('legend', {}, `Resource Account ${i + 1}`),
+            el('div', { class: 'form-grid' },
+              field('User principal name', path('userPrincipalName'), { placeholder: 'cc-ra-support@contoso.com' }),
+              field('Display name', path('displayName')),
+              field('Operation', path('operation'), { values: ['Create', 'Update', 'Reuse'] }),
+              field('Object ID', path('objectId'), { nullable: true }),
+              field('Application (client) ID', path('applicationId')),
+              field('Immutable resource ID', path('acsImmutableResourceId')),
+              field('Phone number', path('phoneAssignment', 'phoneNumber'), { placeholder: '+12065550100' }),
+              field('Phone number type', path('phoneAssignment', 'phoneNumberType'), { values: ['DirectRouting', 'CallingPlan', 'OperatorConnect'] }),
+              field('Phone number assignment', path('phoneAssignment', 'assignmentMode'), { values: ['ValidateOnly', 'Assign'] }),
+              field('Voice routing policy', path('phoneAssignment', 'voiceRoutingPolicy'), { nullable: true }),
+              field('Emergency location ID', path('phoneAssignment', 'emergencyLocationId'), { nullable: true }),
+              field('Resource Account SKU', path('license', 'resourceAccountSku')),
+              field('License assignment', path('license', 'assignmentMode'), { values: ['ValidateOnly', 'AssignIfMissing'] }),
+              field('Outbound Calling Plan SKU', path('license', 'outboundCallingPlanSku'), { nullable: true })),
+            el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: !!account.d365Binding, onchange: e => {
+              set(path('d365Binding'), e.target.checked ? { environmentUrl: '', phoneNumberRecordId: '', bindingMode: 'ValidateOnly' } : null);
+              draw();
+            } }), 'D365 Contact Center is in scope'),
+            binding,
+            el('button', { type: 'button', onclick: () => {
+              if (!confirm(`Remove Resource Account ${i + 1} from this draft?`)) return;
+              accounts.splice(i, 1); onChange(spec); draw();
+            } }, 'Remove Resource Account'));
+        }),
+        el('button', { type: 'button', onclick: () => {
+          spec.resourceAccounts = accounts;
+          accounts.push({
+            userPrincipalName: '', displayName: '', objectId: null, operation: 'Create',
+            applicationId: spec.application?.applicationId || '', acsImmutableResourceId: spec.acs?.immutableResourceId || '',
+            phoneAssignment: { phoneNumber: '', phoneNumberType: 'DirectRouting', assignmentMode: 'ValidateOnly', voiceRoutingPolicy: null, emergencyLocationId: null },
+            license: { resourceAccountSku: 'PHONESYSTEM_VIRTUALUSER', assignmentMode: 'ValidateOnly', outboundCallingPlanSku: null },
+            d365Binding: null
+          });
+          onChange(spec); draw();
+        } }, 'Add Resource Account')),
+      group('Event Grid',
+        field('Delivery mode', ['eventGrid', 'deliveryMode'], { values: ['EventGrid', 'DirectWebhook'] }),
+        field('Subscription mode', ['eventGrid', 'subscriptionMode'], { values: ['ValidateExisting', 'CreateIfMissing', 'UpdateExisting'] }),
+        field('Subscription name', ['eventGrid', 'subscriptionName'], { nullable: true }),
+        field('Endpoint', ['eventGrid', 'endpoint', 'url'], { type: 'url' }),
+        field('Endpoint type', ['eventGrid', 'endpoint', 'endpointType'], { values: ['WebHook', 'AzureFunction', 'EventHub', 'ServiceBusQueue', 'ServiceBusTopic'] }),
+        field('Maximum delivery attempts', ['eventGrid', 'retryPolicy', 'maxDeliveryAttempts'], { type: 'number' }),
+        field('Event time to live (minutes)', ['eventGrid', 'retryPolicy', 'eventTimeToLiveMinutes'], { type: 'number' })),
+      el('p', { class: 'muted' }, 'Use JSON for advanced Event Grid filters, event types and validation settings. Fields not shown here are preserved unchanged.'));
+  }
+  draw();
+  return host;
+}
+
+async function viewMigrations() {
+  const data = await api('/migration');
+  const input = el('textarea', {
+    id: 'migration-input', class: 'mono', rows: 24, spellcheck: 'false',
+    value: migrationDraft ?? data.templates[0].input,
+    oninput: () => { migrationDraft = input.value; validation.replaceChildren(); }
+  });
+  const validation = el('div', { 'aria-live': 'polite' });
+  const basic = el('div', { id: 'migration-basic' });
+  const json = el('div', { class: 'field' }, el('label', { for: 'migration-input' }, 'Authoritative provisioning JSON'), input);
+  const viewButtons = ['Basic', 'JSON'].map(view => el('button', { type: 'button', onclick: () => showEditor(view) }, view));
+  function showEditor(view) {
+    if (view === 'Basic') {
+      try {
+        const form = migrationBasicView(JSON.parse(input.value), spec => {
+          input.value = JSON.stringify(spec, null, 2);
+          migrationDraft = input.value;
+          validation.replaceChildren();
+        });
+        basic.replaceChildren(form);
+      } catch (e) {
+        validation.replaceChildren(el('div', { class: 'callout bad' }, `Cannot open Basic view: ${e.message} Your draft is unchanged; correct it in JSON view.`));
+        view = 'JSON';
+      }
+    }
+    migrationEditorView = view;
+    basic.hidden = view !== 'Basic';
+    json.hidden = view !== 'JSON';
+    viewButtons.forEach(b => {
+      const active = b.textContent === view;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+  }
+  function replaceDraft(value) {
+    input.value = value;
+    migrationDraft = input.value;
+    validation.replaceChildren();
+    showEditor(migrationEditorView);
+  }
+  const template = el('select', { id: 'migration-template' }, data.templates.map(t =>
+    el('option', { value: t.name }, t.name.includes('acs-teams-only') ? 'ACS → Teams only' : 'ACS + D365 Contact Center → Teams')));
+  const file = el('input', { id: 'migration-file', type: 'file', accept: '.json,application/json', onchange: async () => {
+    try {
+      if (!file.files[0]) return;
+      replaceDraft(await file.files[0].text());
+    } catch (e) { toast(`Import failed: ${e.message}`, true); }
+  } });
+  const buttons = [];
+  const action = (label, mode) => {
+    const b = el('button', { class: mode === 'Preview' ? 'primary' : null, onclick: async () => {
+      buttons.forEach(x => { x.disabled = true; });
+      migrationDraft = input.value;
+      try {
+        if (!mode) {
+          const result = await api('/migration/validate', { method: 'POST', body: { input: input.value } });
+          validation.replaceChildren(el('div', { class: 'callout ok' },
+            'Schema and consistency checks passed (not live readiness or approval). SHA-256: ',
+            el('code', { class: 'hash' }, result.sha256)));
+        } else {
+          const { id } = await api('/migration/runs', { method: 'POST', body: { input: input.value, mode } });
+          location.hash = `#/migrations/${id}`;
+        }
+      } catch (e) { validation.replaceChildren(el('div', { class: 'callout bad' }, e.message)); }
+      finally { buttons.forEach(x => { x.disabled = false; }); }
+    } }, label);
+    buttons.push(b);
+    return b;
+  };
+  render(
+    el('div', { class: 'page-head' }, el('div', {}, el('h1', {}, 'Migrations'),
+      el('div', { class: 'sub' }, 'Prepare the separate, authoritative provisioning input. Assessment configurations remain read-only.')),
+    el('span', { class: `badge ${data.executionEnabled ? 'warn' : 'info'}` }, data.executionEnabled ? 'Live execution enabled' : 'Live execution disabled')),
+    el('div', { class: 'callout warn' }, migrationGates),
+    el('div', { class: 'card' },
+      el('h2', {}, '1. Prepare and preview'),
+      el('p', {}, 'Obtain plan, number-readiness, change-window and rollback approvals first. Import your approved JSON or load a template and replace every example value. Templates are fictional, not approvals. Drafts are kept in memory only until you reload; download the input from a saved run to keep it.'),
+      el('div', { class: 'form-grid migration-source-controls' },
+        el('div', { class: 'field' }, el('label', { for: 'migration-template' }, 'Scenario template'), template,
+          el('button', { class: 'migration-template-load', onclick: () => {
+            if (!confirm('Replace the current draft with the selected template?')) return;
+            replaceDraft(data.templates.find(t => t.name === template.value).input);
+          } }, 'Load template')),
+        el('div', { class: 'field' }, el('label', { for: 'migration-file' }, 'Import provisioning JSON'), file)),
+      el('div', { class: 'toolbar' }, el('span', {}, 'View'), el('div', { id: 'migration-view-switch', class: 'actions', role: 'group', 'aria-label': 'Migration input view' }, viewButtons)),
+      basic, json,
+      el('p', { class: 'muted' }, 'Preview and WhatIf sign in to Teams and, for Event Grid, Azure. No tenant changes occur. A new output folder preserves the exact input and its SHA-256. Do not put credentials or secret-bearing endpoint URLs in this input.'),
+      el('div', { class: 'toolbar' }, action('Validate input'), action('Run preview', 'Preview'), action('Run WhatIf', 'WhatIf')), validation),
+    el('h2', { class: 'section-title' }, 'Migration runs'),
+    table([
+      { label: 'Run', key: 'id', cls: 'mono' },
+      { label: 'Mode', key: 'mode' },
+      { label: 'Status', render: r => statusBadge(r.status) },
+      { label: 'Started', render: r => fmtDate(r.started) },
+      { label: 'Input SHA-256', render: r => el('code', { class: 'hash' }, r.inputSha256) },
+    ], data.runs, { rowHref: r => `#/migrations/${encodeURIComponent(r.id)}`, empty: 'No migration runs yet.' }));
+  showEditor(migrationEditorView);
+}
+
+async function viewMigration(id) {
+  const [d, overview] = await Promise.all([api(`/runs/${encodeURIComponent(id)}`), api('/migration')]);
+  if (d.run.Kind !== 'Migration') throw new Error('This is not a migration run.');
+  const audit = d.provisioningAudit;
+  const used = overview.runs.some(r => r.mode === 'Execute' && r.previewId === id);
+  const canExecute = overview.executionEnabled && d.run.Status === 'Succeeded' && d.run.Mode === 'Preview' &&
+    audit && audit.RunMode === 'Preview' && audit.Executed === false && !used;
+  render(...[
+    el('div', { class: 'page-head' },
+      el('div', {}, el('a', { href: '#/migrations' }, 'Back to migrations'), el('h1', { class: 'mono' }, id),
+        el('div', { class: 'sub actions' }, statusBadge(d.run.Status), el('span', { class: 'badge' }, d.run.Mode))),
+      el('div', { class: 'actions' }, el('button', { onclick: () => route() }, 'Refresh'),
+        el('button', { class: 'primary', disabled: !canExecute, onclick: () => migrationExecuteDialog(d) }, 'Execute approved preview'))),
+    el('div', { class: 'callout warn' }, migrationGates),
+    d.run.Status === 'Failed' || d.run.Status === 'Interrupted'
+      ? el('div', { class: 'callout bad' }, d.run.Error || 'Process interrupted.',
+        ' Changes may already have occurred in Execute mode. Inspect live state and rollback requirements before starting a new preview.') : null,
+    el('div', { class: 'card' },
+      el('h2', {}, '2. Review exact input and approval'),
+      el('p', {}, 'Tenant: ', el('code', {}, d.run.TenantId)),
+      el('p', {}, 'Input SHA-256: ', el('code', { class: 'hash' }, d.run.InputSha256)),
+      el('button', { onclick: () => download(id, 'tpe-provisioning-input.json') }, 'Download exact input'),
+      el('p', {}, !overview.executionEnabled
+        ? 'Execution is disabled. Start the server with -EnableMigrationExecution only during an approved change window.'
+        : used ? 'This preview has already been used for execution. Inspect live state and create a new preview before retrying.'
+          : 'Execution uses only the saved input of a successful Preview (not WhatIf). Review the downloaded input, its hash, approval and live readiness before confirming. Editing the draft requires a new preview.')),
+    audit ? el('div', { class: 'card' },
+      el('h2', {}, 'Provisioning audit'),
+      el('p', {}, `Mode: ${audit.RunMode}. Any changes executed: ${audit.Executed ? 'Yes' : 'No'}. Event Grid: ${audit.EventGridStatus}.`),
+      el('p', { class: 'muted' }, 'Succeeded means the provisioning script completed, not that migration or call validation is complete.'),
+      table([
+        { label: 'Target', key: 'Target', cls: 'mono' },
+        { label: 'Action', key: 'Action' },
+        { label: 'Outcome', key: 'State' },
+        { label: 'Detail', key: 'Detail' },
+      ], audit.Actions)) : null,
+    el('h2', { class: 'section-title' }, 'Run log'),
+    ...logView(id, d.run.Status === 'Running'),
+    el('h2', { class: 'section-title' }, 'Evidence files'),
+    table([
+      { label: 'File', key: 'name', cls: 'mono' },
+      { label: 'Size', render: r => fmtSize(r.size) },
+      { label: '', render: r => el('button', { onclick: () => download(id, r.name) }, 'Download') },
+    ], d.files),
+  ].filter(Boolean));
+}
+
+function migrationExecuteDialog(d) {
+  const phrase = `EXECUTE ${d.run.TenantId}`;
+  const confirmation = el('input', { type: 'text', id: 'execute-confirm', autocomplete: 'off' });
+  const approved = el('input', { type: 'checkbox', id: 'execute-approved' });
+  const go = el('button', { type: 'submit', class: 'primary', disabled: true }, 'Execute tenant changes');
+  const refresh = () => { go.disabled = confirmation.value !== phrase || !approved.checked; };
+  confirmation.addEventListener('input', refresh);
+  approved.addEventListener('change', refresh);
+  const dlg = el('dialog', {}, el('form', { onsubmit: async ev => {
+    ev.preventDefault(); go.disabled = true;
+    try {
+      const { id } = await api('/migration/runs', { method: 'POST', body: {
+        mode: 'Execute', previewId: d.id, expectedHash: d.run.InputSha256, confirmation: confirmation.value
+      } });
+      dlg.close(); dlg.remove(); location.hash = `#/migrations/${id}`;
+    } catch (e) { toast(e.message, true); refresh(); }
+  } },
+  el('h2', {}, '3. Confirm approved execution'),
+  el('div', { class: 'callout bad' }, 'This can change Teams and Event Grid. It is not a dry run. There is no automatic rollback.'),
+  el('p', {}, 'Approved input SHA-256: ', el('code', { class: 'hash' }, d.run.InputSha256)),
+  el('label', { class: 'check' }, approved, 'I verified the exact input/hash, live number readiness, approval, active change window and rollback plan.'),
+  el('div', { class: 'field' }, el('label', { for: 'execute-confirm' }, `Type ${phrase}`), confirmation),
+  el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'), go)));
+  document.body.append(dlg); dlg.showModal();
+}
+
 function datasetTable(rows) {
   return table([
     { label: 'Dataset', key: 'Dataset' },
@@ -526,8 +839,9 @@ function planView(waves) {
     el('span', { class: 'muted' }, 'Approval status stays Pending until approved outside this tool.')), host];
 }
 
-function logView(id) {
+function logView(id, wasRunning = false) {
   const pre = el('pre', { class: 'log' }, '');
+  if (wasRunning) pre.dataset.wasRunning = '1';
   const errBox = el('div');
   let offset = 0;
   const tick = async () => {
@@ -718,7 +1032,7 @@ async function viewConfig(name) {
         el('span', { class: 'badge ok' }, 'Assessment.ReadOnly = true'),
         el('span', { class: 'badge ok' }, 'Migration.AllowExecution = false'),
         el('span', { class: 'badge ok' }, 'Porting.ReleaseFromACSBeforeMove = false')),
-      el('p', { class: 'muted' }, 'These are enforced on every save. Provisioning uses a separate, approved input file and is not available in this app.')),
+      el('p', { class: 'muted' }, 'These are enforced on every save. Provisioning uses a separate, approved input on the Migrations page.')),
     el('div', { class: 'actions' }, saveBtn, runBtn, licBtn));
 
   render(

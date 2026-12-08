@@ -186,6 +186,10 @@ function Get-RunList {
             [ordered]@{
                 id        = $_.Name
                 status    = $st.Status
+                kind      = Get-JsonValue $st 'Kind'
+                mode      = Get-JsonValue $st 'Mode'
+                inputSha256 = Get-JsonValue $st 'InputSha256'
+                previewId = Get-JsonValue $st 'PreviewId'
                 demo      = [bool]($st.Contains('Demo') -and $st.Demo)
                 config    = if ($st.Contains('ConfigName')) { $st.ConfigName } else { $null }
                 started   = if ($st.Contains('StartedAtUtc')) { $st.StartedAtUtc } else { $_.CreationTimeUtc.ToString('o') }
@@ -209,6 +213,8 @@ function Get-RunDetail {
         run            = Get-RunStatus $p
         summary        = $summary
         plan           = $plan
+        provisioningAudit = Read-JsonFile (Join-Path $p 'Teams-TPE-Provisioning-Audit.json')
+        provisioningResults = Read-CsvFile (Join-Path $p 'Teams-TPE-Provisioning-Result.csv')
         reconciliation = Read-CsvFile (Join-Path $p 'Number-Reconciliation.csv')
         domains        = Read-CsvFile (Join-Path $p 'Domain-And-FQDN-Readiness.csv')
         teamsStatus    = Read-CsvFile (Join-Path $p 'Teams-Readiness-Status.csv')
@@ -275,7 +281,7 @@ function Start-AssessmentRun {
         if (!$owned) { throw [ArgumentException]::new('Another assessment is being started. Try again in a moment.') }
 
         $running = @(Get-RunList $Root | Where-Object status -EQ 'Running')
-        if ($running.Count) { throw [ArgumentException]::new("Assessment $($running[0].id) is still running. Wait for it to finish.") }
+        if ($running.Count) { throw [ArgumentException]::new("Run $($running[0].id) is still running. Wait for it to finish.") }
 
         $out = New-RunDirectory $Root (Get-Date -Format 'yyyyMMdd-HHmmss')
         $id = Split-Path $out -Leaf
@@ -310,6 +316,100 @@ function New-RunDirectory {
     throw "Could not create a unique run folder for $BaseName."
 }
 
+function Test-MigrationInput {
+    param([string]$Root, [string]$Json)
+    Assert-TpeProvisioningInput -Json $Json -SchemaPath (Join-Path $Root 'schema/tpe-provisioning-input.schema.json')
+    [ordered]@{
+        sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Json)))
+    }
+}
+
+function Get-MigrationOverview {
+    param([string]$Root, [bool]$ExecutionEnabled)
+    $templates = foreach ($name in 'tpe-provisioning-input.acs-teams-only.sample.json', 'tpe-provisioning-input.sample.json') {
+        [ordered]@{ name = $name; input = Get-Content (Get-ToolkitPath $Root templates $name) -Raw }
+    }
+    [ordered]@{
+        executionEnabled = $ExecutionEnabled
+        templates = @($templates)
+        runs = @(Get-RunList $Root | Where-Object kind -EQ 'Migration')
+    }
+}
+
+function Start-MigrationRun {
+    param(
+        [string]$Root, [string]$Json,
+        [ValidateSet('Preview', 'WhatIf', 'Execute')][string]$Mode,
+        [bool]$ExecutionEnabled = $false,
+        [string]$PreviewId, [string]$ExpectedHash, [string]$Confirmation
+    )
+    $lock = [Threading.Mutex]::new($false, 'ACS-TPE-WebUI-StartRun')
+    $owned = $false
+    $out = $null
+    try {
+        try { $owned = $lock.WaitOne([TimeSpan]::FromSeconds(30)) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (!$owned) { throw [ArgumentException]::new('Another run is being started. Try again in a moment.') }
+        $runs = @(Get-RunList $Root)
+        $running = @($runs | Where-Object status -EQ 'Running')
+        if ($running.Count) { throw [ArgumentException]::new("Run $($running[0].id) is still running. Wait for it to finish.") }
+        if ($Mode -eq 'Execute') {
+            if (!$ExecutionEnabled) { throw [ArgumentException]::new('Execution is disabled. Restart with -EnableMigrationExecution during the approved change window.') }
+            if (!$PreviewId -or !$ExpectedHash) { throw [ArgumentException]::new('A successful preview and its exact input hash are required.') }
+            $previewPath = Get-ToolkitPath $Root output $PreviewId
+            $preview = Get-RunStatus $previewPath
+            $audit = Read-JsonFile (Join-Path $previewPath 'Teams-TPE-Provisioning-Audit.json')
+            if ((Get-JsonValue $preview 'Kind') -ne 'Migration' -or $preview.Status -ne 'Succeeded' -or
+                (Get-JsonValue $preview 'Mode') -ne 'Preview' -or !$audit -or $audit.RunMode -ne 'Preview' -or $audit.Executed -ne $false) {
+                throw [ArgumentException]::new('Execution requires a successful migration preview with audit evidence.')
+            }
+            if (@($runs | Where-Object { $_.mode -eq 'Execute' -and $_.previewId -eq $PreviewId }).Count) {
+                throw [ArgumentException]::new('This preview has already been used for execution. Inspect live state and run a new preview before retrying.')
+            }
+            $source = Join-Path $previewPath 'tpe-provisioning-input.json'
+            $hash = (Get-FileHash $source -Algorithm SHA256).Hash
+            if ($hash -ne $ExpectedHash -or $hash -ne $preview.InputSha256 -or $hash -ne $audit.InputSha256) {
+                throw [ArgumentException]::new('Preview input hash mismatch. Run a new preview and obtain approval for its exact hash.')
+            }
+            $Json = [IO.File]::ReadAllText($source)
+        }
+        $validation = Test-MigrationInput $Root $Json
+        if ($Mode -eq 'Execute' -and $validation.sha256 -ne $ExpectedHash) {
+            throw [ArgumentException]::new('Preview input changed while being read. Run a new preview.')
+        }
+        $spec = $Json | ConvertFrom-Json -AsHashtable
+        if ($Mode -eq 'Execute' -and $Confirmation -cne "EXECUTE $($spec.tenantId)") {
+            throw [ArgumentException]::new('Type EXECUTE followed by the exact tenant ID to confirm tenant changes.')
+        }
+        $out = New-RunDirectory $Root ('migration-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        $id = Split-Path $out -Leaf
+        [IO.File]::WriteAllText((Join-Path $out 'tpe-provisioning-input.json'), $Json, [Text.UTF8Encoding]::new($false))
+        $status = [ordered]@{
+            RunId = $id; Kind = 'Migration'; Status = 'Running'; Mode = $Mode; Pid = $null
+            StartedAtUtc = [datetime]::UtcNow.ToString('o'); InputSha256 = $validation.sha256
+            TenantId = $spec.tenantId; PreviewId = $PreviewId
+        }
+        $status | ConvertTo-Json | Set-Content (Join-Path $out 'run-status.json') -Encoding utf8
+        $runner = Join-Path $Root 'web/Start-MigrationRun.ps1'
+        $argsList = @('-NoProfile', '-NonInteractive', '-File', $runner, '-OutputPath', $out, '-Mode', $Mode) |
+            ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+        $null = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argsList -WorkingDirectory $Root -PassThru `
+            -RedirectStandardOutput (Join-Path $out 'run.log') -RedirectStandardError (Join-Path $out 'run.err.log')
+        $id
+    }
+    catch {
+        if ($out -and (Test-Path (Join-Path $out 'run-status.json'))) {
+            $status.Status = 'Failed'
+            $status.Error = $_.Exception.Message
+            $status | ConvertTo-Json | Set-Content (Join-Path $out 'run-status.json') -Encoding utf8
+        }
+        throw
+    }
+    finally {
+        if ($owned) { $lock.ReleaseMutex() }
+        $lock.Dispose()
+    }
+}
+
 function Get-RunFile {
     param([string]$Root, [string]$Id, [string]$Name)
     $dir = Get-ToolkitPath $Root output $Id
@@ -336,4 +436,4 @@ function New-DemoRun {
 
 #endregion
 
-Export-ModuleMember -Function Get-ToolkitPath, Get-ConfigList, Get-ConfigDetail, New-ConfigFromTemplate, Save-Config, Get-RunList, Get-RunDetail, Get-RunLog, Start-AssessmentRun, New-DemoRun, Get-RunFile, ConvertFrom-RequestBody
+Export-ModuleMember -Function Get-ToolkitPath, Get-ConfigList, Get-ConfigDetail, New-ConfigFromTemplate, Save-Config, Get-RunList, Get-RunDetail, Get-RunLog, Start-AssessmentRun, New-DemoRun, Get-RunFile, ConvertFrom-RequestBody, Test-MigrationInput, Get-MigrationOverview, Start-MigrationRun

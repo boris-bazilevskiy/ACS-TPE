@@ -97,7 +97,7 @@ Copy-Item ./templates/tpe-provisioning-input.sample.json ./config/tpe-provisioni
 
 Have a second administrator review **all** of the following:
 
-- [ ] `tenantId`, `changeApproval.planId`, `changeReference`, `status: Approved`, approver and unexpired approval window.
+- [ ] `tenantId`, `changeApproval.planId`, `changeReference`, `status: Approved`, approver and actual approved change window. `expiresAtUtc` is optional metadata and is not enforced by the toolkit.
 - [ ] `application.applicationId` is the actual customer Call Automation/CCaaS application ID, not a Teams Auto Attendant or Call Queue application ID.
 - [ ] `acs.immutableResourceId` is the TPE association identifier and `acs.azureResourceId` is the **different** Azure ARM path for Event Grid.
 - [ ] Each Resource Account UPN, operation (`Create`, `Reuse`, `Update`), and existing `objectId` for reuse.
@@ -113,7 +113,7 @@ Get-FileHash ./config/tpe-provisioning-input.json -Algorithm SHA256
 
 Attach the exact input and SHA-256 to the change record; restrict edits. **Any change requires reapproval.** The validation helper checks JSON and JSON Schema when `Test-Json` exists, not live number availability or all business conditions.
 
-**Stop:** Invalid schema, expired approval, inconsistent IDs or unapproved hash.
+**Stop:** Invalid schema, missing approval, inconsistent IDs or unapproved hash. Past `expiresAtUtc` dates do not block Preview, WhatIf or Execute; confirm the actual authorization and change window with the change owner.
 
 ## Gate 4. Preview and preflight
 
