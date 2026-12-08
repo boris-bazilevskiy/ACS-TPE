@@ -72,7 +72,8 @@ const fmtDate = s => { if (!s) return ''; const d = new Date(s); return isNaN(d)
 const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 
 function statusBadge(status) {
-  const cls = { Succeeded: 'ok', Running: 'info', Failed: 'bad', Interrupted: 'bad', Incomplete: 'warn' }[status] || '';
+  const cls = { Succeeded: 'ok', Running: 'info', Failed: 'bad', Interrupted: 'bad', Incomplete: 'warn', NeedsAttention: 'warn',
+    Ready: 'info', Restored: 'ok', AlreadyRestored: 'ok', Conflict: 'bad', Unavailable: 'bad', Manual: 'warn', Blocked: 'warn' }[status] || '';
   return el('span', { class: `badge ${cls}` }, status === 'Running' ? [el('span', { class: 'spinner' }), ' Running'] : status);
 }
 function okBadge(ok, yes = 'OK', no = 'Check') {
@@ -693,6 +694,7 @@ async function viewMigrations() {
 async function viewMigration(id) {
   const [d, overview] = await Promise.all([api(`/runs/${encodeURIComponent(id)}`), api('/migration')]);
   if (d.run.Kind !== 'Migration') throw new Error('This is not a migration run.');
+  if (d.run.Mode.startsWith('Rollback')) return viewRollback(d, overview);
   const audit = d.provisioningAudit;
   const used = overview.runs.some(r => r.mode === 'Execute' && r.previewId === id);
   const canExecute = d.run.Status === 'Succeeded' && d.run.Mode === 'Preview' &&
@@ -724,6 +726,13 @@ async function viewMigration(id) {
         { label: 'Outcome', key: 'State' },
         { label: 'Detail', key: 'Detail' },
       ], audit.Actions)) : null,
+    d.run.Mode === 'Execute' ? el('div', { class: 'card' },
+      el('h2', {}, 'Rollback'),
+      el('p', {}, d.changeJournal
+        ? 'Preview restoration from this run’s saved before-state, including a failed or interrupted execution. Preview reads live Teams state but makes no tenant changes.'
+        : 'No change journal is available. This older run requires manual recovery.'),
+      el('p', { class: 'muted' }, 'Only eligible changes to existing Resource Accounts can be restored. New accounts, unsupported association clearing, number moves/porting and Event Grid cleanup remain manual. Rollback never starts automatically.'),
+      el('button', { disabled: d.run.Status === 'Running' || !d.changeJournal, onclick: () => startRollbackPreview(id) }, 'Preview rollback')) : null,
     el('h2', { class: 'section-title' }, 'Run log'),
     ...logView(id, d.run.Status === 'Running'),
     el('h2', { class: 'section-title' }, 'Evidence files'),
@@ -733,6 +742,90 @@ async function viewMigration(id) {
       { label: '', render: r => el('button', { onclick: () => download(id, r.name) }, 'Download') },
     ], d.files),
   ].filter(Boolean));
+}
+
+async function startRollbackPreview(sourceRunId) {
+  try {
+    const { id } = await api('/migration/rollback', { method: 'POST', body: { mode: 'RollbackPreview', sourceRunId } });
+    location.hash = `#/migrations/${id}`;
+  } catch (e) { toast(e.message, true); }
+}
+
+function viewRollback(d, overview) {
+  const plan = d.rollbackPreview;
+  const result = d.rollbackResult;
+  const used = overview.runs.some(r => r.mode === 'RollbackExecute' && r.previewId === d.id);
+  const canExecute = d.run.Mode === 'RollbackPreview' && d.run.Status === 'Succeeded' &&
+    plan && plan.Entries.some(r => r.Status === 'Ready') && !used;
+  render(...[
+    el('div', { class: 'page-head' },
+      el('div', {}, el('a', { href: `#/migrations/${encodeURIComponent(d.run.SourceRunId)}` }, 'Back to original execution'),
+        el('h1', { class: 'mono' }, d.id),
+        el('div', { class: 'sub actions' }, statusBadge(d.run.Status), el('span', { class: 'badge' }, d.run.Mode))),
+      el('div', { class: 'actions' }, el('button', { onclick: () => route() }, 'Refresh'),
+        el('button', { disabled: d.run.Status === 'Running', onclick: () => startRollbackPreview(d.run.SourceRunId) }, 'Preview rollback again'),
+        el('button', { class: 'primary', disabled: !canExecute, onclick: () => rollbackExecuteDialog(d) }, 'Execute reviewed rollback'))),
+    el('div', { class: 'callout warn' }, 'Rollback is a separately approved compensating change, not a transaction. Live drift blocks restoration. New accounts are retained; manual steps may remain. Carrier/ACS number moves and D365 bindings are not reversed.'),
+    ['Failed', 'Interrupted', 'NeedsAttention'].includes(d.run.Status)
+      ? el('div', { class: 'callout bad' }, d.run.Error || 'Recovery is incomplete. Review conflicts, failed steps and manual work. Preserve both journals and create a fresh preview to resume; verified restorations are not repeated.') : null,
+    el('div', { class: 'card' },
+      el('h2', {}, 'Rollback scope'),
+      el('p', {}, 'Tenant: ', el('code', {}, d.run.TenantId)),
+      el('p', {}, 'Original execution: ', el('a', { href: `#/migrations/${encodeURIComponent(d.run.SourceRunId)}` }, d.run.SourceRunId)),
+      el('p', {}, 'Change journal SHA-256: ', el('code', { class: 'hash' }, d.run.SourceJournalSha256)),
+      plan ? el('p', {}, 'Rollback preview SHA-256: ', el('code', { class: 'hash' }, d.rollbackPreviewSha256)) : null,
+      el('p', {}, used ? 'This preview has been used. Create a fresh preview before another attempt.'
+        : 'Review each row and its captured states. Only Ready entries from the reviewed preview may run; live state is checked again before each write.')),
+    plan ? el('div', { class: 'card' }, el('h2', {}, 'Restoration preview'),
+      table([
+        { label: 'Target', key: 'Target', cls: 'mono' },
+        { label: 'Operation', key: 'Type' },
+        { label: 'Eligibility', render: r => statusBadge(r.Status) },
+        { label: 'Detail', key: 'Reason' },
+        { label: 'States', render: r => el('details', {}, el('summary', {}, 'Before / current / expected'),
+          el('pre', {}, JSON.stringify({ original: r.Before, current: r.Current, migrationExpected: r.ExpectedAfter }, null, 2))) },
+      ], plan.Entries, { empty: 'No recorded tenant writes.' })) : null,
+    result ? el('div', { class: 'card' }, el('h2', {}, 'Restoration results'),
+      table([
+        { label: 'Target', key: 'Target', cls: 'mono' },
+        { label: 'Operation', key: 'Type' },
+        { label: 'Outcome', render: r => statusBadge(r.Outcome) },
+        { label: 'Detail', key: 'Detail' },
+      ], result.Entries)) : null,
+    el('h2', { class: 'section-title' }, 'Run log'), ...logView(d.id, d.run.Status === 'Running'),
+    el('h2', { class: 'section-title' }, 'Evidence files'),
+    el('p', { class: 'muted' }, 'The original change journal and cumulative rollback journal are kept with the original execution. This folder keeps this attempt’s preview or results.'),
+    table([
+      { label: 'File', key: 'name', cls: 'mono' }, { label: 'Size', render: r => fmtSize(r.size) },
+      { label: '', render: r => el('button', { onclick: () => download(d.id, r.name) }, 'Download') },
+    ], d.files),
+  ].filter(Boolean));
+}
+
+function rollbackExecuteDialog(d) {
+  const phrase = `ROLLBACK ${d.run.TenantId}`;
+  const confirmation = el('input', { type: 'text', id: 'rollback-confirm', autocomplete: 'off' });
+  const approved = el('input', { type: 'checkbox', id: 'rollback-approved' });
+  const go = el('button', { type: 'submit', class: 'primary', disabled: true }, 'Restore eligible changes');
+  const refresh = () => { go.disabled = confirmation.value !== phrase || !approved.checked; };
+  confirmation.addEventListener('input', refresh);
+  approved.addEventListener('change', refresh);
+  const dlg = el('dialog', {}, el('form', { onsubmit: async ev => {
+    ev.preventDefault(); go.disabled = true;
+    try {
+      const { id } = await api('/migration/rollback', { method: 'POST', body: {
+        mode: 'RollbackExecute', sourceRunId: d.run.SourceRunId, previewId: d.id,
+        expectedHash: d.rollbackPreviewSha256, confirmation: confirmation.value
+      } });
+      dlg.close(); dlg.remove(); location.hash = `#/migrations/${id}`;
+    } catch (e) { toast(e.message, true); refresh(); }
+  } }, el('h2', {}, 'Confirm reviewed rollback'),
+  el('div', { class: 'callout bad' }, 'This changes Teams using the original before-state. Conflicts and unsupported steps will not be overwritten. Manual work may still be necessary.'),
+  el('p', {}, 'Reviewed preview SHA-256: ', el('code', { class: 'hash' }, d.rollbackPreviewSha256)),
+  el('label', { class: 'check' }, approved, 'I reviewed the original execution, captured states, eligible steps, manual work and rollback approval.'),
+  el('div', { class: 'field' }, el('label', { for: 'rollback-confirm' }, `Type ${phrase}`), confirmation),
+  el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'), go)));
+  document.body.append(dlg); dlg.showModal();
 }
 
 function migrationExecuteDialog(d) {
@@ -753,7 +846,7 @@ function migrationExecuteDialog(d) {
     } catch (e) { toast(e.message, true); refresh(); }
   } },
   el('h2', {}, '3. Confirm approved execution'),
-  el('div', { class: 'callout bad' }, 'This can change Teams and Event Grid. It is not a dry run. There is no automatic rollback.'),
+  el('div', { class: 'callout bad' }, 'This can change Teams and Event Grid. It is not a dry run. Rollback is separately previewed and confirmed, never automatic on failure.'),
   el('p', {}, 'Approved input SHA-256: ', el('code', { class: 'hash' }, d.run.InputSha256)),
   el('label', { class: 'check' }, approved, 'I verified the exact input/hash, live number readiness, approval, active change window and rollback plan.'),
   el('div', { class: 'field' }, el('label', { for: 'execute-confirm' }, `Type ${phrase}`), confirmation),

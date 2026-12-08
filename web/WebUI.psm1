@@ -190,6 +190,7 @@ function Get-RunList {
                 mode      = Get-JsonValue $st 'Mode'
                 inputSha256 = Get-JsonValue $st 'InputSha256'
                 previewId = Get-JsonValue $st 'PreviewId'
+                sourceRunId = Get-JsonValue $st 'SourceRunId'
                 demo      = [bool]($st.Contains('Demo') -and $st.Demo)
                 config    = if ($st.Contains('ConfigName')) { $st.ConfigName } else { $null }
                 started   = if ($st.Contains('StartedAtUtc')) { $st.StartedAtUtc } else { $_.CreationTimeUtc.ToString('o') }
@@ -215,6 +216,10 @@ function Get-RunDetail {
         plan           = $plan
         provisioningAudit = Read-JsonFile (Join-Path $p 'Teams-TPE-Provisioning-Audit.json')
         provisioningResults = Read-CsvFile (Join-Path $p 'Teams-TPE-Provisioning-Result.csv')
+        changeJournal = Read-JsonFile (Join-Path $p 'Teams-TPE-Change-Journal.json')
+        rollbackPreview = Read-JsonFile (Join-Path $p 'Rollback-Preview.json')
+        rollbackPreviewSha256 = if (Test-Path (Join-Path $p 'Rollback-Preview.json')) { (Get-FileHash (Join-Path $p 'Rollback-Preview.json') -Algorithm SHA256).Hash } else { $null }
+        rollbackResult = Read-JsonFile (Join-Path $p 'Rollback-Result.json')
         reconciliation = Read-CsvFile (Join-Path $p 'Number-Reconciliation.csv')
         domains        = Read-CsvFile (Join-Path $p 'Domain-And-FQDN-Readiness.csv')
         teamsStatus    = Read-CsvFile (Join-Path $p 'Teams-Readiness-Status.csv')
@@ -231,7 +236,7 @@ function Get-RunDetail {
             readOnlyMarker         = if ($summary) { (Get-JsonValue $summary 'ReadOnly') -eq $true } else { $null }
             executionAllowedMarker = if ($plan) { (Get-JsonValue $plan 'ExecutionAllowed') -eq $false } else { $null }
         }
-        files          = @(Get-ChildItem $p -File | Where-Object Name -NotIn 'run-status.json' | Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; size = $_.Length } })
+        files          = @(Get-ChildItem $p -File | Where-Object { $_.Name -ne 'run-status.json' -and $_.Extension -notin @('.lock', '.tmp') } | Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; size = $_.Length } })
     }
 }
 
@@ -407,10 +412,84 @@ function Start-MigrationRun {
     }
 }
 
+function Start-RollbackRun {
+    param(
+        [string]$Root, [string]$SourceRunId,
+        [ValidateSet('RollbackPreview', 'RollbackExecute')][string]$Mode,
+        [string]$PreviewId, [string]$ExpectedHash, [string]$Confirmation
+    )
+    $lock = [Threading.Mutex]::new($false, 'ACS-TPE-WebUI-StartRun')
+    $owned = $false
+    $out = $null
+    try {
+        try { $owned = $lock.WaitOne([TimeSpan]::FromSeconds(30)) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (!$owned) { throw [ArgumentException]::new('Another run is being started. Try again in a moment.') }
+        $runs = @(Get-RunList $Root)
+        if (@($runs | Where-Object status -EQ 'Running').Count) { throw [ArgumentException]::new('Another run is still running. Wait for it to finish.') }
+        $sourcePath = Get-ToolkitPath $Root output $SourceRunId
+        $source = Get-RunStatus $sourcePath
+        $journalPath = Join-Path $sourcePath 'Teams-TPE-Change-Journal.json'
+        if ((Get-JsonValue $source 'Kind') -ne 'Migration' -or (Get-JsonValue $source 'Mode') -ne 'Execute' -or
+            !(Test-Path $journalPath -PathType Leaf)) {
+            throw [ArgumentException]::new('Rollback requires an execution run with a change journal. Older runs require manual recovery.')
+        }
+        $journal = Read-JsonFile $journalPath
+        $sourceHash = (Get-FileHash $journalPath -Algorithm SHA256).Hash
+        if (!$journal -or $journal.TenantId -ne $source.TenantId -or $journal.InputSha256 -ne $source.InputSha256) {
+            throw [ArgumentException]::new('The change journal does not match the execution tenant and input hash.')
+        }
+        $approvedBytes = $null
+        if ($Mode -eq 'RollbackExecute') {
+            if (!$PreviewId -or !$ExpectedHash) { throw [ArgumentException]::new('A successful rollback preview and its hash are required.') }
+            $previewPath = Get-ToolkitPath $Root output $PreviewId
+            $previewStatus = Get-RunStatus $previewPath
+            $planPath = Join-Path $previewPath 'Rollback-Preview.json'
+            if ((Get-JsonValue $previewStatus 'Kind') -ne 'Migration' -or $previewStatus.Status -ne 'Succeeded' -or
+                (Get-JsonValue $previewStatus 'Mode') -ne 'RollbackPreview' -or (Get-JsonValue $previewStatus 'SourceRunId') -ne $SourceRunId -or
+                !(Test-Path $planPath -PathType Leaf)) { throw [ArgumentException]::new('Choose a successful rollback preview for this execution run.') }
+            if (@($runs | Where-Object { $_.mode -eq 'RollbackExecute' -and $_.previewId -eq $PreviewId }).Count) {
+                throw [ArgumentException]::new('This rollback preview has already been used. Create a fresh preview to resume safely.')
+            }
+            $approvedBytes = [IO.File]::ReadAllBytes($planPath)
+            $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($approvedBytes))
+            $plan = [Text.Encoding]::UTF8.GetString($approvedBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable
+            if ($hash -ne $ExpectedHash -or $plan.SourceJournalSha256 -ne $sourceHash -or $plan.TenantId -ne $source.TenantId -or
+                $plan.JournalId -ne $journal.JournalId -or $previewStatus.SourceJournalSha256 -ne $sourceHash) {
+                throw [ArgumentException]::new('Rollback preview or source journal changed. Create a fresh rollback preview.')
+            }
+            if (!@($plan.Entries | Where-Object Status -EQ 'Ready').Count) { throw [ArgumentException]::new('This preview contains no eligible automatic restorations.') }
+            if ($Confirmation -cne "ROLLBACK $($source.TenantId)") { throw [ArgumentException]::new('Type ROLLBACK followed by the exact tenant ID to confirm restoration.') }
+        }
+        $out = New-RunDirectory $Root ('rollback-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        $id = Split-Path $out -Leaf
+        if ($approvedBytes) { [IO.File]::WriteAllBytes((Join-Path $out 'rollback-preview-approved.json'), $approvedBytes) }
+        $status = [ordered]@{
+            RunId = $id; Kind = 'Migration'; Status = 'Running'; Mode = $Mode; Pid = $null
+            StartedAtUtc = [datetime]::UtcNow.ToString('o'); TenantId = $source.TenantId
+            InputSha256 = $source.InputSha256; SourceRunId = $SourceRunId; SourceJournalSha256 = $sourceHash
+            PreviewId = $PreviewId; PreviewSha256 = $ExpectedHash
+        }
+        $status | ConvertTo-Json | Set-Content (Join-Path $out 'run-status.json') -Encoding utf8
+        $argsList = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $Root 'web\Start-RollbackRun.ps1'), '-OutputPath', $out) |
+            ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+        $null = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argsList -WorkingDirectory $Root -PassThru `
+            -RedirectStandardOutput (Join-Path $out 'run.log') -RedirectStandardError (Join-Path $out 'run.err.log')
+        $id
+    }
+    catch {
+        if ($out -and (Test-Path (Join-Path $out 'run-status.json'))) {
+            $status.Status = 'Failed'; $status.Error = $_.Exception.Message
+            $status | ConvertTo-Json | Set-Content (Join-Path $out 'run-status.json') -Encoding utf8
+        }
+        throw
+    }
+    finally { if ($owned) { $lock.ReleaseMutex() }; $lock.Dispose() }
+}
+
 function Get-RunFile {
     param([string]$Root, [string]$Id, [string]$Name)
     $dir = Get-ToolkitPath $Root output $Id
-    if (!(Test-Path $dir -PathType Container) -or $Name -eq 'run-status.json') { return $null }
+    if (!(Test-Path $dir -PathType Container) -or $Name -eq 'run-status.json' -or [IO.Path]::GetExtension($Name) -in @('.lock', '.tmp')) { return $null }
     # Only names that actually exist in the run folder are served; no path is built from the request.
     Get-ChildItem $dir -File | Where-Object Name -CEQ $Name | Select-Object -First 1
 }
@@ -433,4 +512,4 @@ function New-DemoRun {
 
 #endregion
 
-Export-ModuleMember -Function Get-ToolkitPath, Get-ConfigList, Get-ConfigDetail, New-ConfigFromTemplate, Save-Config, Get-RunList, Get-RunDetail, Get-RunLog, Start-AssessmentRun, New-DemoRun, Get-RunFile, ConvertFrom-RequestBody, Test-MigrationInput, Get-MigrationOverview, Start-MigrationRun
+Export-ModuleMember -Function Get-ToolkitPath, Get-ConfigList, Get-ConfigDetail, New-ConfigFromTemplate, Save-Config, Get-RunList, Get-RunDetail, Get-RunLog, Start-AssessmentRun, New-DemoRun, Get-RunFile, ConvertFrom-RequestBody, Test-MigrationInput, Get-MigrationOverview, Start-MigrationRun, Start-RollbackRun
