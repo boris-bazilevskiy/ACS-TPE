@@ -166,6 +166,7 @@ async function route() {
     if (parts[0] === 'runs' && parts[1]) await viewRun(parts[1]);
     else if (parts[0] === 'configs' && parts[1]) await viewConfig(parts[1]);
     else if (parts[0] === 'configs') await viewConfigs();
+    else if (parts[0] === 'migrations' && parts[1] === 'from-assessment' && parts[2]) await viewMigrations(parts[2]);
     else if (parts[0] === 'migrations' && parts[1]) await viewMigration(parts[1]);
     else if (parts[0] === 'migrations') await viewMigrations();
     else await viewRuns();
@@ -296,7 +297,7 @@ async function viewRun(id) {
         d.run.ConfigName ? el('span', { class: 'muted' }, `config: ${d.run.ConfigName}`) : null,
         s.GeneratedAtUtc ? el('span', { class: 'muted' }, `generated ${fmtDate(s.GeneratedAtUtc)}`) : null)),
     el('div', { class: 'actions' },
-      d.plan && status === 'Succeeded' && !d.run.Demo ? el('a', { href: '#/migrations', class: 'btn' }, 'Prepare migration') : null,
+      d.summary && status === 'Succeeded' && !d.run.Demo ? el('a', { href: `#/migrations/from-assessment/${encodeURIComponent(id)}`, class: 'btn' }, 'Prepare migration') : null,
       el('button', { onclick: () => route() }, 'Refresh')));
 
   // Safety markers — the runbook says stop if either is missing or unexpected.
@@ -459,6 +460,7 @@ async function viewRun(id) {
 const migrationGates = 'This provisions Resource Accounts, app/ACS associations, number assignments, routing policies and supported Event Grid creation only. Number moves/porting, licensing, Teams Extension access, endpoint handshake, IncomingCall tests, PSTN/emergency validation, rollback approval and D365 binding remain separate gates. Never release ACS numbers before a move completes.';
 let migrationDraft = null;
 let migrationEditorView = 'Basic';
+let migrationAssessment = null;
 
 function migrationBasicView(spec, onChange) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('Provisioning input must be a JSON object.');
@@ -593,8 +595,14 @@ function migrationBasicView(spec, onChange) {
   return host;
 }
 
-async function viewMigrations() {
+async function viewMigrations(assessmentId) {
   const data = await api('/migration');
+  if (assessmentId && (!migrationAssessment || migrationAssessment.source.id !== assessmentId)) {
+    if (migrationDraft === null || confirm('Replace the current migration draft with data from this assessment?')) {
+      migrationAssessment = await api(`/migration/assessments/${encodeURIComponent(assessmentId)}`);
+      migrationDraft = migrationAssessment.input;
+    }
+  }
   const input = el('textarea', {
     id: 'migration-input', class: 'mono', rows: 24, spellcheck: 'false',
     value: migrationDraft ?? data.templates[0].input,
@@ -627,12 +635,42 @@ async function viewMigrations() {
       b.setAttribute('aria-pressed', String(active));
     });
   }
-  function replaceDraft(value) {
+  const assessmentInfo = el('div', { 'aria-live': 'polite' });
+  function showAssessmentInfo() {
+    assessmentInfo.replaceChildren();
+    if (!migrationAssessment) return;
+    const source = migrationAssessment.source;
+    assessmentInfo.append(el('div', { class: 'callout warn' },
+      el('strong', {}, 'Draft loaded from assessment: '),
+      el('a', { href: `#/runs/${encodeURIComponent(source.id)}` }, source.id),
+      ` (${fmtDate(source.started) || 'date unavailable'}). Saved assessment settings and evidence were used, not the current configuration.`,
+      el('ul', {}, migrationAssessment.warnings.map(w => el('li', {}, w))),
+      el('p', {}, 'Missing values at import (complete in Basic or JSON, then Validate input):'),
+      el('ul', {}, migrationAssessment.missingFields.map(f => el('li', {}, el('code', {}, f)))),
+      el('p', {}, 'This checklist reflects the import, not subsequent edits. Assignment modes default to ValidateOnly. Approval remains blank.')));
+  }
+  function replaceDraft(value, assessment = null) {
     input.value = value;
     migrationDraft = input.value;
+    migrationAssessment = assessment;
     validation.replaceChildren();
     showEditor(migrationEditorView);
+    showAssessmentInfo();
   }
+  const assessment = el('select', { id: 'migration-assessment' },
+    el('option', { value: '' }, 'Select a completed assessment...'),
+    (data.assessments || []).map(a => el('option', { value: a.id }, `${a.id} — ${a.scenario || a.mode || 'Assessment'} — ${fmtDate(a.started)}`)));
+  assessment.value = migrationAssessment?.source.id || '';
+  const loadAssessment = el('button', { type: 'button', onclick: async () => {
+    if (!assessment.value) { toast('Select a completed assessment.', true); return; }
+    if (migrationDraft !== null && !confirm('Replace the current migration draft with data from this assessment?')) return;
+    loadAssessment.disabled = true;
+    try {
+      const imported = await api(`/migration/assessments/${encodeURIComponent(assessment.value)}`);
+      replaceDraft(imported.input, imported);
+    } catch (e) { toast(`Assessment import failed: ${e.message}`, true); }
+    finally { loadAssessment.disabled = false; }
+  } }, 'Load from assessment');
   const template = el('select', { id: 'migration-template' }, data.templates.map(t =>
     el('option', { value: t.name }, t.name.includes('acs-teams-only') ? 'ACS → Teams only' : 'ACS + D365 Contact Center → Teams')));
   const file = el('input', { id: 'migration-file', type: 'file', accept: '.json,application/json', onchange: async () => {
@@ -669,6 +707,11 @@ async function viewMigrations() {
     el('div', { class: 'card' },
       el('h2', {}, '1. Prepare and preview'),
       el('p', {}, 'Obtain plan, number-readiness, change-window and rollback approvals first. Import your approved JSON or load a template and replace every example value. Templates are fictional, not approvals. Drafts are kept in memory only until you reload; download the input from a saved run to keep it.'),
+      el('div', { class: 'field migration-source-controls' },
+        el('label', { for: 'migration-assessment' }, 'Source assessment'), assessment,
+        el('div', { class: 'actions migration-template-load' }, loadAssessment),
+        el('div', { class: 'hint' }, 'Completed non-demo assessments only. Imported data must be reviewed; it does not authorize migration.')),
+      assessmentInfo,
       el('div', { class: 'form-grid migration-source-controls' },
         el('div', { class: 'field' }, el('label', { for: 'migration-template' }, 'Scenario template'), template,
           el('button', { class: 'migration-template-load', onclick: () => {
@@ -689,6 +732,7 @@ async function viewMigrations() {
       { label: 'Input SHA-256', render: r => el('code', { class: 'hash' }, r.inputSha256) },
     ], data.runs, { rowHref: r => `#/migrations/${encodeURIComponent(r.id)}`, empty: 'No migration runs yet.' }));
   showEditor(migrationEditorView);
+  showAssessmentInfo();
 }
 
 async function viewMigration(id) {

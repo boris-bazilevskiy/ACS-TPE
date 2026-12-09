@@ -207,7 +207,7 @@ On a run page:
 - **Readiness** shows the overall verdict and per-area status/detail. `Action required`, `Manual validation required`, and `Not assessed` are not equivalent to Ready.
 - **Global gates** summarize Teams collection, D365 collection or NotApplicable, required SBC-domain verification, Resource Account SKU availability and licensing readiness.
 - **Before approval** warns about incomplete collection, missing evidence or failed datasets. Resolve these and every blocker before seeking approval.
-- **Prepare migration** appears for a successful, non-demo plan. It opens Migrations; it does not convert the plan into provisioning input or approve it.
+- **Prepare migration** appears for a successful, non-demo assessment. It opens Migrations and prepares an editable draft from that run's saved evidence and configuration snapshot. Confirm replacement if a draft already exists. Importing does not approve any change.
 
 ### Result tabs and controls
 
@@ -231,6 +231,18 @@ Reassess after correcting blockers. Keep the original run evidence; do not edit 
 ## Migrations: steps and actions
 
 ### Prepare and preview
+
+#### Reuse collected assessment data
+
+On **Migrations**, select a **Source assessment** and choose **Load from assessment**, or select **Prepare migration** on a completed assessment. Only successful, non-demo assessment runs are offered; licensing-only runs are excluded. Both Assess and Plan runs are supported.
+
+The draft uses the **saved assessment snapshot**, never a newer edited configuration. It imports tenant and ACS details, configured TPE application/delivery settings, planned or reconciled numbers and target number types, proposed Resource Account UPNs, matching collected account identities, and applicable D365 phone-record IDs/environment. A missing snapshot leaves settings blank with a warning. Failed/missing Resource Account inventory never implies an account does not exist: select its operation manually.
+
+Review the source link/date, assessment blockers and **missing values at import** checklist. Approval, application display name/type, endpoint type, and unavailable values remain blank; policies, emergency locations and queue/workstream bindings are not guessed. Phone/license/access and D365 modes default to validation-only; Event Grid defaults to ValidateExisting. Review the intended operations and assignment modes explicitly before approval. Imported evidence is historical and does not establish live readiness. Run **Validate input** after completing edits, then follow the preview/approval steps below.
+
+Loading another source, template or JSON requires replacement of the draft; a failed assessment import preserves it. Basic and JSON share the imported draft. The source remains in Application Notes when the input is saved; the displayed import checklist is not a live validator. Drafts remain in page memory until reload.
+
+**Configurations** remains the editor for saved assessment **inputs**, not a discovered-inventory editor. Loading assessment data into a migration draft does not overwrite the configuration or assessment evidence.
 
 1. Obtain plan, number-readiness, change and rollback approvals through the customer's process.
 2. Open **Migrations**. Choose the **Scenario template** and select **Load template**, confirming replacement of the current draft; or use **Import provisioning JSON** to replace the draft from a local file.

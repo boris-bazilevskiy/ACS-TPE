@@ -1,6 +1,6 @@
 # ACS to Teams Phone Extensibility migration toolkit
 
-**Customer README | Toolkit v9-aligned**
+**Customer README**
 
 Start here to assess ACS telephony, review migration readiness and optionally provision approved Teams Phone Extensibility (TPE) configuration. For execution checklists, validation, troubleshooting and rollback, see [Runbook.md](Runbook.md).
 
@@ -41,8 +41,6 @@ Assessment covers ACS Direct Routing, Direct Offer and mixed deployments. Defaul
 |---|---|---|
 | `config/config.json` | Assessment and planning only | Keep `Assessment.ReadOnly = true`, `Migration.AllowExecution = false`, `Porting.ReleaseFromACSBeforeMove = false`. Protect ACS credentials. |
 | `config/tpe-provisioning-input.json` | **Only authoritative persisted input for approved provisioning** | Must contain exact approved tenant, application, ACS, Resource Account, number, Event Grid and change-approval data. Record and approve its SHA-256 hash. |
-
-The provisioning script does **not** read values from the assessment config, migration-plan JSON, CSV exports or environment variables. Do **not** follow older instructions to enable `Migration.AllowExecution` or supply `-ApprovalId`. Runtime controls are `-InputPath`, optional `-SchemaPath`, `-Execute`, `-Confirm` and `-WhatIf`.
 
 **Assessment creates:** ACS inventory and source classification, optional D365 topology, domain and Teams readiness, reconciliation, a proposed migration plan and Direct Offer move-preparation worksheet.
 

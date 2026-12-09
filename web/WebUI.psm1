@@ -337,6 +337,152 @@ function Get-MigrationOverview {
     [ordered]@{
         templates = @($templates)
         runs = @(Get-RunList $Root | Where-Object kind -EQ 'Migration')
+        assessments = @(Get-RunList $Root | Where-Object {
+            $_.kind -ne 'Migration' -and $_.status -eq 'Succeeded' -and !$_.demo -and $_.mode -ne 'Licensing' -and
+            (Test-Path (Join-Path (Get-ToolkitPath $Root output $_.id) 'Assessment-Summary.json'))
+        })
+    }
+}
+
+function New-MigrationDraftFromAssessment {
+    param([string]$Root, [string]$Id)
+    $dir = Get-ToolkitPath $Root output $Id
+    $status = Get-RunStatus $dir
+    $summary = Read-JsonFile (Join-Path $dir 'Assessment-Summary.json')
+    if (!$summary -or $status.Status -ne 'Succeeded' -or (Get-JsonValue $status 'Kind') -eq 'Migration' -or
+        (Get-JsonValue $status 'Demo') -eq $true -or (Get-JsonValue $status 'Mode') -eq 'Licensing' -or
+        (Get-JsonValue $summary 'ReadOnly') -ne $true) {
+        throw [ArgumentException]::new('Choose a completed, non-demo assessment with read-only evidence.')
+    }
+    $cfg = Read-JsonFile (Join-Path $dir 'config-used.json')
+    $raw = Read-JsonFile (Join-Path $dir 'Assessment-Raw.json')
+    $report = Read-JsonFile (Join-Path $dir 'Readiness-Report.json')
+    $plan = Read-JsonFile (Join-Path $dir 'Migration-Plan.json')
+    $warnings = [Collections.Generic.List[string]]::new()
+    if (!$cfg) { $warnings.Add('No saved configuration snapshot exists. Missing settings are left blank; the current configuration is not substituted.') }
+    $tenant = ''
+    foreach ($candidate in @((Get-JsonValue $cfg 'TenantId'), (Get-JsonValue $plan 'TenantId'), (Get-JsonValue $report 'TenantId'))) {
+        if ($candidate) {
+            if ($tenant -and $tenant -ne $candidate) { throw [ArgumentException]::new('Assessment evidence contains conflicting tenant IDs. Review the saved evidence.') }
+            $tenant = [string]$candidate
+        }
+    }
+    $acs = Get-JsonValue $cfg 'ACS'
+    $tpe = Get-JsonValue $cfg 'Tpe'
+    $d365 = (Get-JsonValue $summary 'D365Enabled') -eq $true
+    $appId = [string](Get-JsonValue $tpe 'ApplicationId')
+    $acsId = [string](Get-JsonValue $acs 'ImmutableResourceId')
+    if (!$acsId) { $acsId = [string](Get-JsonValue $tpe 'AcsImmutableResourceId') }
+    $endpoint = [string](Get-JsonValue (Get-JsonValue $raw 'ACS') 'Endpoint')
+    if (!$endpoint) {
+        foreach ($part in ([string](Get-JsonValue $acs 'ConnectionString')).Split(';')) {
+            $pair = $part -split '=', 2
+            if ($pair.Count -eq 2 -and $pair[0].Trim() -ieq 'endpoint') { $endpoint = $pair[1].Trim() }
+        }
+    }
+    $rows = @(Get-JsonValue $plan 'Waves' | Where-Object { $null -ne $_ })
+    if (!$rows.Count) {
+        $reconciliation = Read-CsvFile (Join-Path $dir 'Number-Reconciliation.csv')
+        $rows = @($reconciliation | Where-Object { $null -ne $_ })
+    }
+    if (!$rows.Count) { throw [ArgumentException]::new('This assessment has no collected numbers to import.') }
+    $teamsStatus = Read-CsvFile (Join-Path $dir 'Teams-Readiness-Status.csv')
+    $accountScan = @($teamsStatus | Where-Object { $_.Dataset -eq 'ResourceAccounts' -and [string]$_.Succeeded -eq 'True' }).Count -gt 0
+    $accountFile = Join-Path $dir 'Teams-ResourceAccounts.json'
+    $accountScan = $accountScan -and (Test-Path $accountFile -PathType Leaf)
+    $accountInventory = if ($accountScan) { Get-Content $accountFile -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate } else { $null }
+    $accountScan = $accountScan -and $accountInventory -is [array]
+    $accounts = if ($accountScan) { $accountInventory } else { @() }
+    if (!$accountScan) { $warnings.Add('Resource Account inventory was not successfully collected; account operations must be selected manually.') }
+    $seen = @{}
+    $resourceAccounts = foreach ($row in $rows) {
+        $number = [string](Get-JsonValue $row 'PhoneNumber')
+        if (!$number -or $seen.ContainsKey($number)) { throw [ArgumentException]::new('Assessment contains missing or duplicate phone numbers. Review the evidence before import.') }
+        $seen[$number] = $true
+        $upn = [string](Get-JsonValue $row 'TargetResourceAccountUPN')
+        if (!$upn) {
+            $domain = [string](Get-JsonValue (Get-JsonValue $cfg 'Migration') 'ResourceAccountDomain')
+            if ($domain) { $upn = Get-TargetResourceAccountUpn -PhoneNumber $number -Config $cfg }
+        }
+        $matches = @($accounts | Where-Object { $_ -and (Get-JsonValue $_ 'UserPrincipalName') -eq $upn })
+        if ($matches.Count -gt 1) { throw [ArgumentException]::new("Assessment has ambiguous Resource Account matches for $upn.") }
+        $existing = if ($matches.Count) { $matches[0] } else { $null }
+        $objectId = Get-JsonValue $existing 'ObjectId'
+        $operation = if ($existing -and $objectId) { 'Reuse' } elseif ($accountScan -and !$existing) { 'Create' } else { '' }
+        $target = [string](Get-JsonValue $row 'TargetModel')
+        $numberType = switch ($target) {
+            'Teams Direct Routing' { 'DirectRouting' }
+            'Teams Calling Plan' { 'CallingPlan' }
+            'Teams Operator Connect' { 'OperatorConnect' }
+            default { ''; $warnings.Add("$number has an unknown target model; select Phone number type manually.") }
+        }
+        foreach ($field in 'Blockers', 'BlockingIssue', 'ExistingTeamsAssignment') {
+            $issue = Get-JsonValue $row $field
+            if ($issue) { $warnings.Add("${number}: $field - $issue") }
+        }
+        [ordered]@{
+            userPrincipalName = $upn
+            displayName = [string](Get-JsonValue $existing 'DisplayName')
+            objectId = $objectId; operation = $operation; applicationId = $appId; acsImmutableResourceId = $acsId
+            license = [ordered]@{ resourceAccountSku = 'PHONESYSTEM_VIRTUALUSER'; assignmentMode = 'ValidateOnly'; outboundCallingPlanSku = $null }
+            phoneAssignment = [ordered]@{
+                phoneNumber = $number; phoneNumberType = $numberType; assignmentMode = 'ValidateOnly'
+                emergencyLocationId = $null; voiceRoutingPolicy = $null
+            }
+            d365Binding = if ($d365) {
+                [ordered]@{
+                    environmentUrl = [string](Get-JsonValue (Get-JsonValue $cfg 'D365') 'EnvironmentUrl')
+                    phoneNumberRecordId = [string](Get-JsonValue $row 'D365RecordId')
+                    workstreamId = $null; queueId = $null; bindingMode = 'ValidateOnly'
+                }
+            } else { $null }
+        }
+    }
+    $warnings.Add('Imported data is historical, not live readiness or approval. Confirm identities, operations, number ownership, policies, emergency locations, licenses and D365 bindings.')
+    $blockerCount = Get-JsonValue $summary 'Blockers'
+    if ($blockerCount) { $warnings.Add("Assessment recorded $blockerCount blockers. Review all source assessment findings, including domain and numbering gates.") }
+    foreach ($block in @(Get-JsonValue $report 'Blockers')) {
+        $issue = Get-JsonValue $block 'Issue'
+        if ($issue) { $warnings.Add([string]$issue) }
+    }
+    $draft = [ordered]@{
+        schemaVersion = '1.0'; tenantId = $tenant
+        workloadMode = if ($d365) { 'ACS-D365-Teams' } else { 'ACS-Teams-Only' }
+        changeApproval = [ordered]@{
+            planId = [string](Get-JsonValue $plan 'PlanId'); status = ''; approvedBy = ''; approvedAtUtc = ''; changeReference = ''; expiresAtUtc = $null
+        }
+        application = [ordered]@{ applicationId = $appId; displayName = ''; applicationType = ''; owner = $null; notes = "Draft sourced from assessment $Id. Historical evidence requires review; not change approval." }
+        acs = [ordered]@{
+            endpoint = $endpoint; immutableResourceId = $acsId
+            azureResourceId = Get-JsonValue $acs 'AzureResourceId'; subscriptionId = Get-JsonValue $acs 'SubscriptionId'
+            teamsExtensionAccessAssignment = [ordered]@{ mode = 'ValidateOnly'; apiVersion = '2025-06-30' }
+        }
+        resourceAccounts = @($resourceAccounts)
+        eventGrid = [ordered]@{
+            deliveryMode = [string](Get-JsonValue $tpe 'IncomingCallDelivery'); subscriptionMode = 'ValidateExisting'
+            subscriptionName = Get-JsonValue $tpe 'EventGridSubscriptionName'
+            eventTypes = @('Microsoft.Communication.IncomingCall')
+            endpoint = [ordered]@{ url = [string](Get-JsonValue $tpe 'EventGridEndpoint'); endpointType = ''; deadLetterStorageResourceId = $null }
+            filters = [ordered]@{ subjectBeginsWith = $null; subjectEndsWith = $null; advancedFilters = @() }
+            retryPolicy = [ordered]@{ maxDeliveryAttempts = 10; eventTimeToLiveMinutes = 1440 }
+            validation = [ordered]@{ requireEndpointHandshake = $true; requireIncomingCallTest = $true; expectedHttpSuccessCodes = @(200, 202) }
+        }
+    }
+    $missing = [Collections.Generic.List[string]]::new()
+    function Find-MissingDraftValues($Value, [string]$Path) {
+        if ($Value -is [Collections.IDictionary]) {
+            foreach ($key in $Value.Keys) { Find-MissingDraftValues $Value[$key] $(if ($Path) { "$Path.$key" } else { $key }) }
+        }
+        elseif ($Value -is [array]) {
+            for ($i = 0; $i -lt $Value.Count; $i++) { Find-MissingDraftValues $Value[$i] "$Path[$i]" }
+        }
+        elseif ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value)) { $missing.Add($Path) }
+    }
+    Find-MissingDraftValues $draft ''
+    [ordered]@{
+        source = [ordered]@{ id = $Id; started = Get-JsonValue $status 'StartedAtUtc'; scenario = Get-JsonValue $summary 'AssessmentScenario' }
+        input = $draft | ConvertTo-Json -Depth 20
+        warnings = @($warnings); missingFields = @($missing)
     }
 }
 
@@ -512,4 +658,4 @@ function New-DemoRun {
 
 #endregion
 
-Export-ModuleMember -Function Get-ToolkitPath, Get-ConfigList, Get-ConfigDetail, New-ConfigFromTemplate, Save-Config, Get-RunList, Get-RunDetail, Get-RunLog, Start-AssessmentRun, New-DemoRun, Get-RunFile, ConvertFrom-RequestBody, Test-MigrationInput, Get-MigrationOverview, Start-MigrationRun, Start-RollbackRun
+Export-ModuleMember -Function Get-ToolkitPath, Get-ConfigList, Get-ConfigDetail, New-ConfigFromTemplate, Save-Config, Get-RunList, Get-RunDetail, Get-RunLog, Start-AssessmentRun, New-DemoRun, Get-RunFile, ConvertFrom-RequestBody, Test-MigrationInput, Get-MigrationOverview, Start-MigrationRun, Start-RollbackRun, New-MigrationDraftFromAssessment
