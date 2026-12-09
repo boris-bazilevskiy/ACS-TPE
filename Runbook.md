@@ -152,6 +152,9 @@ Read each confirmation. Do not edit the input during the change. Evidence is wri
 
 - `Teams-TPE-Provisioning-Result.csv`
 - `Teams-TPE-Provisioning-Audit.json` (input SHA-256, plan/change IDs, execution state, Event Grid state and timestamp)
+- `Teams-TPE-Change-Journal.json` (before/desired/observed state, persisted before each actual write, including incomplete/failed steps)
+
+Preserve the journal even when the script fails before writing its final CSV/audit. A new CLI execution must use an input in a new folder; existing change journals are not overwritten.
 
 ## Gate 6. Verify external gates and real calls
 
@@ -175,11 +178,23 @@ The provisioning script does not prove Event Grid endpoint handshake or real cal
 
 **No-go:** Follow the **approved scenario-specific** rollback plan. Depending on actual changes, restore routing/number assignments, stop a duplicate handler, disable an incorrectly created Event Grid subscription or restore backed-up D365 bindings. Coordinate with numbering/carrier owners; reversing a number migration is not guaranteed to be immediate. **Do not release ACS Direct Offer numbers during ad hoc rollback.**
 
+For executions with a change journal:
+
+- [ ] Stop competing changes; preserve the complete original execution folder.
+- [ ] In the web UI, open the Execute run and select **Preview rollback**, including after a failed/interrupted run. Review original/live/expected states, conflicts and manual work. Alternatively, use the [CLI rollback workflow](README.md#explicit-rollback).
+- [ ] Obtain separate approval for the exact rollback-preview hash. Select **Execute reviewed rollback**, acknowledge scope and type `ROLLBACK <exact-tenant-id>`.
+- [ ] Inspect each restoration outcome. The tool reverses eligible existing-account changes in dependency order, checks live drift and retains new accounts. Empty-association clearing, Event Grid cleanup, complex/third-party number ownership and external gates remain manual.
+- [ ] If interrupted or `NeedsAttention`, preserve the cumulative rollback journal, resolve blockers and create a fresh rollback preview to resume. Never edit saved evidence or delete journals to bypass drift checks.
+- [ ] Verify restored Teams state, number/location/routing behavior and actual calls; complete scenario-specific carrier/ACS, Event Grid, D365, license/access and application work separately.
+
+No automatic rollback runs on failure. Older runs without before-state journals remain manual-only. Rehearse recovery in a non-production tenant before production use; offline tests do not certify tenant/module behavior.
+
 Attach sanitized evidence to the change record:
 
 - [ ] Approved plan, provisioning input and SHA-256
 - [ ] Assessment results, blocker resolutions and pre-change state
 - [ ] Provisioning result and audit files
+- [ ] Original change journal, rollback previews/hashes, cumulative rollback journal and per-attempt results if recovery was used
 - [ ] Teams license, ACS access assignment and Event Grid verification
 - [ ] Actual call tests, D365 tests if applicable, go/no-go and customer sign-off
 - [ ] Stabilization monitoring, deferred cleanup and rollback/credential follow-up

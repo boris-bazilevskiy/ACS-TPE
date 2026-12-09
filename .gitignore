@@ -2,6 +2,8 @@
 config/*.json
 !config/*.sample.json
 config/Teams-TPE-Provisioning-*
+config/Teams-TPE-*.lock
+config/Teams-TPE-*.tmp
 output/*
 !output/.gitkeep
 *.log

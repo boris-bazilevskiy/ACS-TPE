@@ -72,7 +72,8 @@ const fmtDate = s => { if (!s) return ''; const d = new Date(s); return isNaN(d)
 const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 
 function statusBadge(status) {
-  const cls = { Succeeded: 'ok', Running: 'info', Failed: 'bad', Interrupted: 'bad', Incomplete: 'warn' }[status] || '';
+  const cls = { Succeeded: 'ok', Running: 'info', Failed: 'bad', Interrupted: 'bad', Incomplete: 'warn', NeedsAttention: 'warn',
+    Ready: 'info', Restored: 'ok', AlreadyRestored: 'ok', Conflict: 'bad', Unavailable: 'bad', Manual: 'warn', Blocked: 'warn' }[status] || '';
   return el('span', { class: `badge ${cls}` }, status === 'Running' ? [el('span', { class: 'spinner' }), ' Running'] : status);
 }
 function okBadge(ok, yes = 'OK', no = 'Check') {
@@ -165,6 +166,7 @@ async function route() {
     if (parts[0] === 'runs' && parts[1]) await viewRun(parts[1]);
     else if (parts[0] === 'configs' && parts[1]) await viewConfig(parts[1]);
     else if (parts[0] === 'configs') await viewConfigs();
+    else if (parts[0] === 'migrations' && parts[1] === 'from-assessment' && parts[2]) await viewMigrations(parts[2]);
     else if (parts[0] === 'migrations' && parts[1]) await viewMigration(parts[1]);
     else if (parts[0] === 'migrations') await viewMigrations();
     else await viewRuns();
@@ -295,7 +297,7 @@ async function viewRun(id) {
         d.run.ConfigName ? el('span', { class: 'muted' }, `config: ${d.run.ConfigName}`) : null,
         s.GeneratedAtUtc ? el('span', { class: 'muted' }, `generated ${fmtDate(s.GeneratedAtUtc)}`) : null)),
     el('div', { class: 'actions' },
-      d.plan && status === 'Succeeded' && !d.run.Demo ? el('a', { href: '#/migrations', class: 'btn' }, 'Prepare migration') : null,
+      d.summary && status === 'Succeeded' && !d.run.Demo ? el('a', { href: `#/migrations/from-assessment/${encodeURIComponent(id)}`, class: 'btn' }, 'Prepare migration') : null,
       el('button', { onclick: () => route() }, 'Refresh')));
 
   // Safety markers — the runbook says stop if either is missing or unexpected.
@@ -458,6 +460,7 @@ async function viewRun(id) {
 const migrationGates = 'This provisions Resource Accounts, app/ACS associations, number assignments, routing policies and supported Event Grid creation only. Number moves/porting, licensing, Teams Extension access, endpoint handshake, IncomingCall tests, PSTN/emergency validation, rollback approval and D365 binding remain separate gates. Never release ACS numbers before a move completes.';
 let migrationDraft = null;
 let migrationEditorView = 'Basic';
+let migrationAssessment = null;
 
 function migrationBasicView(spec, onChange) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('Provisioning input must be a JSON object.');
@@ -592,8 +595,14 @@ function migrationBasicView(spec, onChange) {
   return host;
 }
 
-async function viewMigrations() {
+async function viewMigrations(assessmentId) {
   const data = await api('/migration');
+  if (assessmentId && (!migrationAssessment || migrationAssessment.source.id !== assessmentId)) {
+    if (migrationDraft === null || confirm('Replace the current migration draft with data from this assessment?')) {
+      migrationAssessment = await api(`/migration/assessments/${encodeURIComponent(assessmentId)}`);
+      migrationDraft = migrationAssessment.input;
+    }
+  }
   const input = el('textarea', {
     id: 'migration-input', class: 'mono', rows: 24, spellcheck: 'false',
     value: migrationDraft ?? data.templates[0].input,
@@ -626,12 +635,42 @@ async function viewMigrations() {
       b.setAttribute('aria-pressed', String(active));
     });
   }
-  function replaceDraft(value) {
+  const assessmentInfo = el('div', { 'aria-live': 'polite' });
+  function showAssessmentInfo() {
+    assessmentInfo.replaceChildren();
+    if (!migrationAssessment) return;
+    const source = migrationAssessment.source;
+    assessmentInfo.append(el('div', { class: 'callout warn' },
+      el('strong', {}, 'Draft loaded from assessment: '),
+      el('a', { href: `#/runs/${encodeURIComponent(source.id)}` }, source.id),
+      ` (${fmtDate(source.started) || 'date unavailable'}). Saved assessment settings and evidence were used, not the current configuration.`,
+      el('ul', {}, migrationAssessment.warnings.map(w => el('li', {}, w))),
+      el('p', {}, 'Missing values at import (complete in Basic or JSON, then Validate input):'),
+      el('ul', {}, migrationAssessment.missingFields.map(f => el('li', {}, el('code', {}, f)))),
+      el('p', {}, 'This checklist reflects the import, not subsequent edits. Assignment modes default to ValidateOnly. Approval remains blank.')));
+  }
+  function replaceDraft(value, assessment = null) {
     input.value = value;
     migrationDraft = input.value;
+    migrationAssessment = assessment;
     validation.replaceChildren();
     showEditor(migrationEditorView);
+    showAssessmentInfo();
   }
+  const assessment = el('select', { id: 'migration-assessment' },
+    el('option', { value: '' }, 'Select a completed assessment...'),
+    (data.assessments || []).map(a => el('option', { value: a.id }, `${a.id} — ${a.scenario || a.mode || 'Assessment'} — ${fmtDate(a.started)}`)));
+  assessment.value = migrationAssessment?.source.id || '';
+  const loadAssessment = el('button', { type: 'button', onclick: async () => {
+    if (!assessment.value) { toast('Select a completed assessment.', true); return; }
+    if (migrationDraft !== null && !confirm('Replace the current migration draft with data from this assessment?')) return;
+    loadAssessment.disabled = true;
+    try {
+      const imported = await api(`/migration/assessments/${encodeURIComponent(assessment.value)}`);
+      replaceDraft(imported.input, imported);
+    } catch (e) { toast(`Assessment import failed: ${e.message}`, true); }
+    finally { loadAssessment.disabled = false; }
+  } }, 'Load from assessment');
   const template = el('select', { id: 'migration-template' }, data.templates.map(t =>
     el('option', { value: t.name }, t.name.includes('acs-teams-only') ? 'ACS → Teams only' : 'ACS + D365 Contact Center → Teams')));
   const file = el('input', { id: 'migration-file', type: 'file', accept: '.json,application/json', onchange: async () => {
@@ -668,6 +707,11 @@ async function viewMigrations() {
     el('div', { class: 'card' },
       el('h2', {}, '1. Prepare and preview'),
       el('p', {}, 'Obtain plan, number-readiness, change-window and rollback approvals first. Import your approved JSON or load a template and replace every example value. Templates are fictional, not approvals. Drafts are kept in memory only until you reload; download the input from a saved run to keep it.'),
+      el('div', { class: 'field migration-source-controls' },
+        el('label', { for: 'migration-assessment' }, 'Source assessment'), assessment,
+        el('div', { class: 'actions migration-template-load' }, loadAssessment),
+        el('div', { class: 'hint' }, 'Completed non-demo assessments only. Imported data must be reviewed; it does not authorize migration.')),
+      assessmentInfo,
       el('div', { class: 'form-grid migration-source-controls' },
         el('div', { class: 'field' }, el('label', { for: 'migration-template' }, 'Scenario template'), template,
           el('button', { class: 'migration-template-load', onclick: () => {
@@ -688,11 +732,13 @@ async function viewMigrations() {
       { label: 'Input SHA-256', render: r => el('code', { class: 'hash' }, r.inputSha256) },
     ], data.runs, { rowHref: r => `#/migrations/${encodeURIComponent(r.id)}`, empty: 'No migration runs yet.' }));
   showEditor(migrationEditorView);
+  showAssessmentInfo();
 }
 
 async function viewMigration(id) {
   const [d, overview] = await Promise.all([api(`/runs/${encodeURIComponent(id)}`), api('/migration')]);
   if (d.run.Kind !== 'Migration') throw new Error('This is not a migration run.');
+  if (d.run.Mode.startsWith('Rollback')) return viewRollback(d, overview);
   const audit = d.provisioningAudit;
   const used = overview.runs.some(r => r.mode === 'Execute' && r.previewId === id);
   const canExecute = d.run.Status === 'Succeeded' && d.run.Mode === 'Preview' &&
@@ -724,6 +770,13 @@ async function viewMigration(id) {
         { label: 'Outcome', key: 'State' },
         { label: 'Detail', key: 'Detail' },
       ], audit.Actions)) : null,
+    d.run.Mode === 'Execute' ? el('div', { class: 'card' },
+      el('h2', {}, 'Rollback'),
+      el('p', {}, d.changeJournal
+        ? 'Preview restoration from this run’s saved before-state, including a failed or interrupted execution. Preview reads live Teams state but makes no tenant changes.'
+        : 'No change journal is available. This older run requires manual recovery.'),
+      el('p', { class: 'muted' }, 'Only eligible changes to existing Resource Accounts can be restored. New accounts, unsupported association clearing, number moves/porting and Event Grid cleanup remain manual. Rollback never starts automatically.'),
+      el('button', { disabled: d.run.Status === 'Running' || !d.changeJournal, onclick: () => startRollbackPreview(id) }, 'Preview rollback')) : null,
     el('h2', { class: 'section-title' }, 'Run log'),
     ...logView(id, d.run.Status === 'Running'),
     el('h2', { class: 'section-title' }, 'Evidence files'),
@@ -733,6 +786,90 @@ async function viewMigration(id) {
       { label: '', render: r => el('button', { onclick: () => download(id, r.name) }, 'Download') },
     ], d.files),
   ].filter(Boolean));
+}
+
+async function startRollbackPreview(sourceRunId) {
+  try {
+    const { id } = await api('/migration/rollback', { method: 'POST', body: { mode: 'RollbackPreview', sourceRunId } });
+    location.hash = `#/migrations/${id}`;
+  } catch (e) { toast(e.message, true); }
+}
+
+function viewRollback(d, overview) {
+  const plan = d.rollbackPreview;
+  const result = d.rollbackResult;
+  const used = overview.runs.some(r => r.mode === 'RollbackExecute' && r.previewId === d.id);
+  const canExecute = d.run.Mode === 'RollbackPreview' && d.run.Status === 'Succeeded' &&
+    plan && plan.Entries.some(r => r.Status === 'Ready') && !used;
+  render(...[
+    el('div', { class: 'page-head' },
+      el('div', {}, el('a', { href: `#/migrations/${encodeURIComponent(d.run.SourceRunId)}` }, 'Back to original execution'),
+        el('h1', { class: 'mono' }, d.id),
+        el('div', { class: 'sub actions' }, statusBadge(d.run.Status), el('span', { class: 'badge' }, d.run.Mode))),
+      el('div', { class: 'actions' }, el('button', { onclick: () => route() }, 'Refresh'),
+        el('button', { disabled: d.run.Status === 'Running', onclick: () => startRollbackPreview(d.run.SourceRunId) }, 'Preview rollback again'),
+        el('button', { class: 'primary', disabled: !canExecute, onclick: () => rollbackExecuteDialog(d) }, 'Execute reviewed rollback'))),
+    el('div', { class: 'callout warn' }, 'Rollback is a separately approved compensating change, not a transaction. Live drift blocks restoration. New accounts are retained; manual steps may remain. Carrier/ACS number moves and D365 bindings are not reversed.'),
+    ['Failed', 'Interrupted', 'NeedsAttention'].includes(d.run.Status)
+      ? el('div', { class: 'callout bad' }, d.run.Error || 'Recovery is incomplete. Review conflicts, failed steps and manual work. Preserve both journals and create a fresh preview to resume; verified restorations are not repeated.') : null,
+    el('div', { class: 'card' },
+      el('h2', {}, 'Rollback scope'),
+      el('p', {}, 'Tenant: ', el('code', {}, d.run.TenantId)),
+      el('p', {}, 'Original execution: ', el('a', { href: `#/migrations/${encodeURIComponent(d.run.SourceRunId)}` }, d.run.SourceRunId)),
+      el('p', {}, 'Change journal SHA-256: ', el('code', { class: 'hash' }, d.run.SourceJournalSha256)),
+      plan ? el('p', {}, 'Rollback preview SHA-256: ', el('code', { class: 'hash' }, d.rollbackPreviewSha256)) : null,
+      el('p', {}, used ? 'This preview has been used. Create a fresh preview before another attempt.'
+        : 'Review each row and its captured states. Only Ready entries from the reviewed preview may run; live state is checked again before each write.')),
+    plan ? el('div', { class: 'card' }, el('h2', {}, 'Restoration preview'),
+      table([
+        { label: 'Target', key: 'Target', cls: 'mono' },
+        { label: 'Operation', key: 'Type' },
+        { label: 'Eligibility', render: r => statusBadge(r.Status) },
+        { label: 'Detail', key: 'Reason' },
+        { label: 'States', render: r => el('details', {}, el('summary', {}, 'Before / current / expected'),
+          el('pre', {}, JSON.stringify({ original: r.Before, current: r.Current, migrationExpected: r.ExpectedAfter }, null, 2))) },
+      ], plan.Entries, { empty: 'No recorded tenant writes.' })) : null,
+    result ? el('div', { class: 'card' }, el('h2', {}, 'Restoration results'),
+      table([
+        { label: 'Target', key: 'Target', cls: 'mono' },
+        { label: 'Operation', key: 'Type' },
+        { label: 'Outcome', render: r => statusBadge(r.Outcome) },
+        { label: 'Detail', key: 'Detail' },
+      ], result.Entries)) : null,
+    el('h2', { class: 'section-title' }, 'Run log'), ...logView(d.id, d.run.Status === 'Running'),
+    el('h2', { class: 'section-title' }, 'Evidence files'),
+    el('p', { class: 'muted' }, 'The original change journal and cumulative rollback journal are kept with the original execution. This folder keeps this attempt’s preview or results.'),
+    table([
+      { label: 'File', key: 'name', cls: 'mono' }, { label: 'Size', render: r => fmtSize(r.size) },
+      { label: '', render: r => el('button', { onclick: () => download(d.id, r.name) }, 'Download') },
+    ], d.files),
+  ].filter(Boolean));
+}
+
+function rollbackExecuteDialog(d) {
+  const phrase = `ROLLBACK ${d.run.TenantId}`;
+  const confirmation = el('input', { type: 'text', id: 'rollback-confirm', autocomplete: 'off' });
+  const approved = el('input', { type: 'checkbox', id: 'rollback-approved' });
+  const go = el('button', { type: 'submit', class: 'primary', disabled: true }, 'Restore eligible changes');
+  const refresh = () => { go.disabled = confirmation.value !== phrase || !approved.checked; };
+  confirmation.addEventListener('input', refresh);
+  approved.addEventListener('change', refresh);
+  const dlg = el('dialog', {}, el('form', { onsubmit: async ev => {
+    ev.preventDefault(); go.disabled = true;
+    try {
+      const { id } = await api('/migration/rollback', { method: 'POST', body: {
+        mode: 'RollbackExecute', sourceRunId: d.run.SourceRunId, previewId: d.id,
+        expectedHash: d.rollbackPreviewSha256, confirmation: confirmation.value
+      } });
+      dlg.close(); dlg.remove(); location.hash = `#/migrations/${id}`;
+    } catch (e) { toast(e.message, true); refresh(); }
+  } }, el('h2', {}, 'Confirm reviewed rollback'),
+  el('div', { class: 'callout bad' }, 'This changes Teams using the original before-state. Conflicts and unsupported steps will not be overwritten. Manual work may still be necessary.'),
+  el('p', {}, 'Reviewed preview SHA-256: ', el('code', { class: 'hash' }, d.rollbackPreviewSha256)),
+  el('label', { class: 'check' }, approved, 'I reviewed the original execution, captured states, eligible steps, manual work and rollback approval.'),
+  el('div', { class: 'field' }, el('label', { for: 'rollback-confirm' }, `Type ${phrase}`), confirmation),
+  el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'), go)));
+  document.body.append(dlg); dlg.showModal();
 }
 
 function migrationExecuteDialog(d) {
@@ -753,7 +890,7 @@ function migrationExecuteDialog(d) {
     } catch (e) { toast(e.message, true); refresh(); }
   } },
   el('h2', {}, '3. Confirm approved execution'),
-  el('div', { class: 'callout bad' }, 'This can change Teams and Event Grid. It is not a dry run. There is no automatic rollback.'),
+  el('div', { class: 'callout bad' }, 'This can change Teams and Event Grid. It is not a dry run. Rollback is separately previewed and confirmed, never automatic on failure.'),
   el('p', {}, 'Approved input SHA-256: ', el('code', { class: 'hash' }, d.run.InputSha256)),
   el('label', { class: 'check' }, approved, 'I verified the exact input/hash, live number readiness, approval, active change window and rollback plan.'),
   el('div', { class: 'field' }, el('label', { for: 'execute-confirm' }, `Type ${phrase}`), confirmation),

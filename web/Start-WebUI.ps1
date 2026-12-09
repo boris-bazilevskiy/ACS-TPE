@@ -145,6 +145,12 @@ Start-PodeServer -Threads 4 -ScriptBlock {
         }
         catch { Write-PodeJsonResponse -StatusCode $(if ($_.Exception -is [ArgumentException]) { 400 } else { 500 }) -Value @{ error = $_.Exception.Message } }
     }
+    Add-PodeRoute -Method Get -Path '/api/migration/assessments/:id' -ScriptBlock {
+        try {
+            Write-PodeJsonResponse -Value (New-MigrationDraftFromAssessment (Get-PodeState -Name Root) $WebEvent.Parameters['id']) -Depth 25
+        }
+        catch { Write-PodeJsonResponse -StatusCode $(if ($_.Exception -is [ArgumentException]) { 400 } else { 500 }) -Value @{ error = $_.Exception.Message } }
+    }
     Add-PodeRoute -Method Post -Path '/api/migration/runs' -ScriptBlock {
         try {
             $b = ConvertFrom-RequestBody $WebEvent.Request.Body
@@ -152,6 +158,16 @@ Start-PodeServer -Threads 4 -ScriptBlock {
             $id = Start-MigrationRun -Root (Get-PodeState -Name Root) -Json ([string]$b.input) -Mode $b.mode `
                 -PreviewId ([string]$b.previewId) `
                 -ExpectedHash ([string]$b.expectedHash) -Confirmation ([string]$b.confirmation)
+            Write-PodeJsonResponse -Value @{ id = $id }
+        }
+        catch { Write-PodeJsonResponse -StatusCode $(if ($_.Exception -is [ArgumentException]) { 400 } else { 500 }) -Value @{ error = $_.Exception.Message } }
+    }
+    Add-PodeRoute -Method Post -Path '/api/migration/rollback' -ScriptBlock {
+        try {
+            $b = ConvertFrom-RequestBody $WebEvent.Request.Body
+            if ([string]$b.mode -notin @('RollbackPreview', 'RollbackExecute')) { throw [ArgumentException]::new('Choose RollbackPreview or RollbackExecute.') }
+            $id = Start-RollbackRun -Root (Get-PodeState -Name Root) -SourceRunId ([string]$b.sourceRunId) -Mode $b.mode `
+                -PreviewId ([string]$b.previewId) -ExpectedHash ([string]$b.expectedHash) -Confirmation ([string]$b.confirmation)
             Write-PodeJsonResponse -Value @{ id = $id }
         }
         catch { Write-PodeJsonResponse -StatusCode $(if ($_.Exception -is [ArgumentException]) { 400 } else { 500 }) -Value @{ error = $_.Exception.Message } }

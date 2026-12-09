@@ -14,6 +14,7 @@ The local web UI supports read-only assessments, assessment configuration, and s
 - [Migration Basic fields](#migration-basic-fields)
 - [Migration JSON-only fields](#migration-json-only-fields)
 - [Migration results and remaining work](#migration-results-and-remaining-work)
+- [Rollback: steps and actions](#rollback-steps-and-actions)
 - [Storage, security and troubleshooting](#storage-security-and-troubleshooting)
 
 ## Start, sign in and stop
@@ -67,7 +68,7 @@ Important boundaries:
 - Assessment configs and migration-plan results do not authorize execution.
 - Provisioning uses only its separate authoritative input, validated against the [provisioning schema](../schema/tpe-provisioning-input.schema.json).
 - **Validate input**, **Run preview** and **Run WhatIf** make no tenant changes. Preview and WhatIf still sign in and read live state.
-- **Execute tenant changes** can change Teams and supported Event Grid subscriptions. There is no automatic rollback.
+- **Execute tenant changes** can change Teams and supported Event Grid subscriptions. Rollback is separately previewed and confirmed, never automatic on failure.
 - The server prevents overlapping assessment/migration starts through its shared run reservation. Do not run competing CLI or external migration operations against the same resources.
 - A `Succeeded` process status or `Ready` readiness verdict is not change approval or proof of a working end-to-end migration.
 
@@ -206,7 +207,7 @@ On a run page:
 - **Readiness** shows the overall verdict and per-area status/detail. `Action required`, `Manual validation required`, and `Not assessed` are not equivalent to Ready.
 - **Global gates** summarize Teams collection, D365 collection or NotApplicable, required SBC-domain verification, Resource Account SKU availability and licensing readiness.
 - **Before approval** warns about incomplete collection, missing evidence or failed datasets. Resolve these and every blocker before seeking approval.
-- **Prepare migration** appears for a successful, non-demo plan. It opens Migrations; it does not convert the plan into provisioning input or approve it.
+- **Prepare migration** appears for a successful, non-demo assessment. It opens Migrations and prepares an editable draft from that run's saved evidence and configuration snapshot. Confirm replacement if a draft already exists. Importing does not approve any change.
 
 ### Result tabs and controls
 
@@ -230,6 +231,18 @@ Reassess after correcting blockers. Keep the original run evidence; do not edit 
 ## Migrations: steps and actions
 
 ### Prepare and preview
+
+#### Reuse collected assessment data
+
+On **Migrations**, select a **Source assessment** and choose **Load from assessment**, or select **Prepare migration** on a completed assessment. Only successful, non-demo assessment runs are offered; licensing-only runs are excluded. Both Assess and Plan runs are supported.
+
+The draft uses the **saved assessment snapshot**, never a newer edited configuration. It imports tenant and ACS details, configured TPE application/delivery settings, planned or reconciled numbers and target number types, proposed Resource Account UPNs, matching collected account identities, and applicable D365 phone-record IDs/environment. A missing snapshot leaves settings blank with a warning. Failed/missing Resource Account inventory never implies an account does not exist: select its operation manually.
+
+Review the source link/date, assessment blockers and **missing values at import** checklist. Approval, application display name/type, endpoint type, and unavailable values remain blank; policies, emergency locations and queue/workstream bindings are not guessed. Phone/license/access and D365 modes default to validation-only; Event Grid defaults to ValidateExisting. Review the intended operations and assignment modes explicitly before approval. Imported evidence is historical and does not establish live readiness. Run **Validate input** after completing edits, then follow the preview/approval steps below.
+
+Loading another source, template or JSON requires replacement of the draft; a failed assessment import preserves it. Basic and JSON share the imported draft. The source remains in Application Notes when the input is saved; the displayed import checklist is not a live validator. Drafts remain in page memory until reload.
+
+**Configurations** remains the editor for saved assessment **inputs**, not a discovered-inventory editor. Loading assessment data into a migration draft does not overwrite the configuration or assessment evidence.
 
 1. Obtain plan, number-readiness, change and rollback approvals through the customer's process.
 2. Open **Migrations**. Choose the **Scenario template** and select **Load template**, confirming replacement of the current draft; or use **Import provisioning JSON** to replace the draft from a local file.
@@ -395,7 +408,7 @@ The migration list shows **Run**, **Mode**, **Status**, **Started** and **Input 
 | Run log | Sign-in instructions, progress, warnings and failures |
 | Evidence files | Filename, size and **Download** for each available file |
 
-Action outcomes include `Preview`, `WhatIf`, `Done`, `Skipped` and `Declined`. `Done` means that action ran, not that its end-to-end service behavior was validated. Evidence from a failed run may be partial; the audit/CSV are written at the end of the provisioning script and may be absent on early failure.
+Action outcomes include `Preview`, `WhatIf`, `Done`, `Skipped` and `Declined`. `Done` means that action ran and its captured state was verified during real execution, not that its end-to-end service behavior was validated. Evidence from a failed run may be partial; the audit/CSV are written at the end of the provisioning script and may be absent on early failure. The separate change journal is saved **before each tenant write**, then updated with success/failure and observed state when available.
 
 Complete these separate gates before closing the change:
 
@@ -407,6 +420,60 @@ Complete these separate gates before closing the change:
 6. Test application handling and applicable inbound, outbound, IVR, queue, transfer, recording and emergency scenarios.
 7. For D365, perform the approved binding validation/update after Teams and call validation.
 8. Retain evidence, confirm acceptance and follow the [runbook](../Runbook.md) for rollback/closure.
+
+## Rollback: steps and actions
+
+Rollback compensates for recorded changes; it is not a tenant-wide backup, transaction or blind replay of commands. It does not start automatically.
+
+1. Stop competing changes. Open the original migration **Execute** run, including a failed or interrupted run.
+2. Select **Preview rollback**. This signs into Teams using the recorded tenant and reads current state without changing the tenant. Older runs without a change journal display a manual-recovery explanation.
+3. Open the completed **RollbackPreview** run. Check the original execution, tenant, change-journal SHA-256 and rollback-preview SHA-256.
+4. Review every row. Expand **Before / current / expected** to compare original state, live state and the expected migration result. Download the preview for peer approval.
+5. Select **Execute reviewed rollback**, acknowledge the reviewed scope/approval/manual work, type `ROLLBACK <exact-tenant-id>` and select **Restore eligible changes**. **Cancel** starts nothing.
+6. Review the **RollbackExecute** results and logs. `NeedsAttention` means recovery is incomplete, not success. Complete manual work and validate service behavior and real calls.
+7. After failure/interruption, use **Preview rollback again**. Each preview is single-use, even if execution fails. A new preview reconciles the cumulative rollback journal and skips verified restorations; never delete journals to force a retry.
+
+| Field or action | Meaning |
+|---|---|
+| **Preview rollback** | Read-only reconciliation of an Execute run with its before-state journal |
+| **Back to original execution** / Original execution link | Open the source run and download its change and cumulative rollback journals |
+| **Refresh** | Reload this rollback run's status, evidence and results |
+| **Preview rollback again** | Start a fresh read-only preview against the same original execution; use this to resume |
+| Change journal SHA-256 | Hash binding this attempt to the original before-state evidence |
+| Rollback preview SHA-256 | Hash of the exact reviewed preview, copied unchanged into the execution attempt |
+| **Execute reviewed rollback** | Available only for an unused successful rollback preview with at least one Ready restoration |
+| Confirmation acknowledgment | Confirms review of the original execution, states, eligible steps, manual work and rollback approval |
+| Tenant confirmation | Exact `ROLLBACK <tenant-id>` phrase, independent of migration execution confirmation |
+| Restoration preview | Target, operation, eligibility, reason and expandable original/current/expected state |
+| Restoration results | Target, operation, outcome and detail for this attempt |
+| Evidence files / **Download** | This attempt's preview or result; cumulative recovery evidence stays with the original execution |
+
+| Eligibility/outcome | Meaning |
+|---|---|
+| `Ready` | Live state matches the recorded migration result, or a recognized checkpoint from an interrupted rollback |
+| `AlreadyRestored` | Live state matches the original values; no write is needed |
+| `Covered` | Derived synchronization is not reversed independently; association restoration repeats synchronization |
+| `Manual` | No verified automatic inverse for this operation/state |
+| `Conflict` | Unexpected live drift or changed approval evidence; no overwrite |
+| `Unavailable` | Required live state could not be read; resolve the displayed error |
+| `Blocked` | A later dependent operation on the same account needs attention |
+| `Restored` | Original captured state was restored and re-read successfully |
+| `Failed` | Restoration failed or could not be verified; preserve evidence and preview again |
+
+### Supported and manual recovery
+
+- **Existing-account app/ACS association:** restores recorded non-empty IDs, then synchronizes. Clearing an originally empty app/ACS ID is manual because a supported clearing inverse has not been verified.
+- **Voice routing policy:** restores the prior direct assignment, or removes the new direct assignment with `$null` so inheritance applies again. Inherited-policy drift is checked, not overwritten.
+- **Phone assignments:** restores eligible simple primary assignments, prior emergency locations and `EnterpriseVoiceEnabled`, or removes a newly assigned number. Each inverse write is journaled. Multiple/alternate assignments and numbers originally owned by another target remain manual. A previous number reassigned to somebody else causes a conflict, not a forced reassignment.
+- **New Resource Accounts:** retained, along with their associated changes, for separately approved manual cleanup. No account is deleted.
+- **Event Grid creation:** recorded, but deletion/cleanup is manual. Verify subscription ownership, filters and later edits.
+- **Other gates:** carrier/ACS number moves or ports, D365 bindings, licenses, ACS access assignments, SBC/routing outside the recorded scope and application handling remain separate approved recovery tasks.
+
+Before-state reads must succeed before that operation writes; an unavailable required field stops the write. A timeout does not imply nothing changed: Started/Failed entries are reconciled against live state. Unexpected partial states require manual investigation. No rollback operation overwrites an unrecognized state. Teams does not support an atomic compare-and-swap, so eliminate competing administrators/automation during recovery.
+
+Forward execution also uses immutable account IDs and refuses a number write if it would transfer a number from another Teams target or replace an account's multiple/alternate assignments. Those changes require a separate approved workflow; earlier steps may already be journaled and applied.
+
+Use the full execution folder as the recovery unit. `Teams-TPE-Change-Journal.json` is immutable evidence; `Teams-TPE-Rollback-Journal.json` accumulates inverse steps across attempts. Each attempt has its own output folder. CLI execution refuses to replace an existing journal; put a new approved input in a new folder for another forward run. Journals contain customer account/number state: protect them like other evidence. Recovery is offline-tested, not certified against a live tenant; rehearse in a non-production tenant with your module versions before production.
 
 ## Storage, security and troubleshooting
 
@@ -423,6 +490,11 @@ Paths below are relative to the toolkit root:
 | `output/migration-<timestamp>/tpe-provisioning-input.json` | Exact migration input, preserved with its hash |
 | `output/migration-<timestamp>/Teams-TPE-Provisioning-Result.csv` | Per-account provisioning results, actions and mode |
 | `output/migration-<timestamp>/Teams-TPE-Provisioning-Audit.json` | Input hash, plan/change references, action outcomes and Event Grid status |
+| `output/migration-<timestamp>/Teams-TPE-Change-Journal.json` | Durable original before/desired/observed state and Started/Done/Failed write records |
+| `output/migration-<timestamp>/Teams-TPE-Rollback-Journal.json` | Cumulative compensating writes and verification across rollback attempts |
+| `output/rollback-<timestamp>/Rollback-Preview.json` | Read-only per-step eligibility and original/current/expected states |
+| `output/rollback-<timestamp>/rollback-preview-approved.json` | Exact approved rollback preview copied into an execution attempt |
+| `output/rollback-<timestamp>/Rollback-Result.json` | This attempt's outcomes and Succeeded/NeedsAttention status |
 
 UI run folders can have numeric suffixes if names collide. CLI assessment runs can also appear in history; their terminal output is not retroactively available as a UI log.
 
@@ -445,5 +517,8 @@ The UI listens on loopback only, validates Host headers and requires the session
 | Expired approval message from an older server | Update/restart the server and reopen its new link. Current code does not block runs on a past expiry date |
 | Succeeded but Event Grid is Missing or a gate is incomplete | Review individual statuses; script completion does not certify migration readiness or completion |
 | Execute failed or was interrupted | Stop, inspect live state and logs, assess rollback and obtain authorization before a new preview/retry |
+| Rollback unavailable / no change journal | Older runs require manual recovery; before-state cannot be reconstructed safely |
+| Rollback `Conflict`, `Unavailable` or `Blocked` | Resolve displayed drift/read errors and dependent work; do not edit evidence or force overwrite; create a fresh preview |
+| Rollback `Manual` or `NeedsAttention` | Automatic recovery is incomplete; complete the documented manual steps and validate service behavior |
 
 For operational stop conditions, sign-off and rollback, follow [Runbook.md](../Runbook.md).

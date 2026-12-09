@@ -4,7 +4,7 @@
 
 BeforeAll {
     $script:root = Split-Path -Parent $PSScriptRoot
-    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner', 'TpeProvisioning') {
+    foreach ($m in 'MigrationToolkit', 'D365Topology', 'TeamsReadiness', 'MigrationPlan', 'LicenseReadiness', 'AssessmentRunner', 'TpeProvisioning', 'TpeRollback') {
         Import-Module "$root/src/$m.psm1" -Force -DisableNameChecking
     }
     Import-Module "$root/web/WebUI.psm1" -Force -DisableNameChecking
@@ -657,20 +657,42 @@ Describe 'Provisioning script' {
     AfterAll { Remove-Variable TpeTestState -Scope Global -ErrorAction SilentlyContinue }
     BeforeEach {
         # Mock every Teams call the script makes, so nothing reaches a tenant (and MicrosoftTeams need not be installed).
-        $global:TpeTestState = @{ RA = $null }
+        $global:TpeTestState = @{ RA = $null; Number = $null; Policy = '' }
         foreach ($cmd in 'Connect-MicrosoftTeams', 'New-CsOnlineApplicationInstance', 'Set-CsOnlineApplicationInstance', 'Sync-CsOnlineApplicationInstance',
             'Set-CsPhoneNumberAssignment', 'Grant-CsOnlineVoiceRoutingPolicy', 'Get-CsOnlineApplicationInstance') {
             if (!(Get-Command $cmd -ErrorAction SilentlyContinue)) { New-Item "function:global:$cmd" -Value { } -Force | Out-Null }
         }
         Mock Import-Module { } -ParameterFilter { $Name -eq 'MicrosoftTeams' }
         Mock Import-Module { } -ParameterFilter { $Name -like '*TpeProvisioning.psm1' }
+        Mock Import-Module { } -ParameterFilter { $Name -like '*TpeRollback.psm1' }
         Mock Connect-MicrosoftTeams { }
-        Mock Get-CsOnlineApplicationInstance { $global:TpeTestState.RA }
-        Mock New-CsOnlineApplicationInstance { $global:TpeTestState.RA = [pscustomobject]@{ ObjectId = [guid]::NewGuid().Guid } }
-        Mock Set-CsOnlineApplicationInstance { }
+        Mock Get-CsOnlineApplicationInstance { if ($global:TpeTestState.RA) { $global:TpeTestState.RA } }
+        Mock New-CsOnlineApplicationInstance {
+            $global:TpeTestState.RA = [pscustomobject]@{
+                ObjectId = [guid]::NewGuid().Guid; UserPrincipalName = $UserPrincipalName
+                ApplicationId = [string]$ApplicationId; AcsResourceId = ''
+            }
+        }
+        Mock Set-CsOnlineApplicationInstance {
+            $global:TpeTestState.RA.ApplicationId = [string]$ApplicationId
+            $global:TpeTestState.RA.AcsResourceId = [string]$AcsResourceId
+        }
         Mock Sync-CsOnlineApplicationInstance { }
-        Mock Set-CsPhoneNumberAssignment { }
-        Mock Grant-CsOnlineVoiceRoutingPolicy { }
+        Mock Set-CsPhoneNumberAssignment {
+            $global:TpeTestState.Number = [pscustomobject]@{
+                TelephoneNumber = $TelephoneNumber; NumberType = $NumberType
+                AssignedPstnTargetId = $global:TpeTestState.RA.ObjectId; LocationId = ''; AssignmentCategory = 'Primary'
+            }
+        }
+        Mock Grant-CsOnlineVoiceRoutingPolicy { $global:TpeTestState.Policy = $PolicyName }
+        Mock Get-CsOnlineApplicationInstance { if ($global:TpeTestState.RA) { $global:TpeTestState.RA } } -ModuleName TpeRollback
+        Mock Get-CsOnlineUser { [pscustomobject]@{ EnterpriseVoiceEnabled = [bool]$global:TpeTestState.Number } } -ModuleName TpeRollback
+        Mock Get-CsPhoneNumberAssignment { if ($global:TpeTestState.Number) { $global:TpeTestState.Number } } -ModuleName TpeRollback
+        Mock Get-CsUserPolicyAssignment {
+            if ($global:TpeTestState.Policy) {
+                [pscustomobject]@{ PolicySource = @([pscustomobject]@{ AssignmentType = 'Direct'; PolicyName = $global:TpeTestState.Policy; Reference = '' }) }
+            }
+        } -ModuleName TpeRollback
     }
 
     It 'accepts a valid approved input (input consistency checks can read the input)' {

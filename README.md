@@ -1,6 +1,6 @@
 # ACS to Teams Phone Extensibility migration toolkit
 
-**Customer README | Toolkit v9-aligned**
+**Customer README**
 
 Start here to assess ACS telephony, review migration readiness and optionally provision approved Teams Phone Extensibility (TPE) configuration. For execution checklists, validation, troubleshooting and rollback, see [Runbook.md](Runbook.md).
 
@@ -41,8 +41,6 @@ Assessment covers ACS Direct Routing, Direct Offer and mixed deployments. Defaul
 |---|---|---|
 | `config/config.json` | Assessment and planning only | Keep `Assessment.ReadOnly = true`, `Migration.AllowExecution = false`, `Porting.ReleaseFromACSBeforeMove = false`. Protect ACS credentials. |
 | `config/tpe-provisioning-input.json` | **Only authoritative persisted input for approved provisioning** | Must contain exact approved tenant, application, ACS, Resource Account, number, Event Grid and change-approval data. Record and approve its SHA-256 hash. |
-
-The provisioning script does **not** read values from the assessment config, migration-plan JSON, CSV exports or environment variables. Do **not** follow older instructions to enable `Migration.AllowExecution` or supply `-ApprovalId`. Runtime controls are `-InputPath`, optional `-SchemaPath`, `-Execute`, `-Confirm` and `-WhatIf`.
 
 **Assessment creates:** ACS inventory and source classification, optional D365 topology, domain and Teams readiness, reconciliation, a proposed migration plan and Direct Offer move-preparation worksheet.
 
@@ -203,10 +201,34 @@ Get-FileHash ./config/tpe-provisioning-input.json -Algorithm SHA256
 Outputs are written **next to the input**, normally `config/`:
 - `Teams-TPE-Provisioning-Result.csv`
 - `Teams-TPE-Provisioning-Audit.json`
+- `Teams-TPE-Change-Journal.json` (real execution only; saved before each write and updated after verification, including failure evidence)
 
 **Validation caveat:** The helper validates JSON parsing and JSON Schema when `Test-Json` is available, not live number ownership or all business conditions. Always inspect live state.
 
 **Result recording:** Each tenant-changing step is recorded with its real outcome (`Done`, `WhatIf`, `Preview`, `Declined` or `Skipped`) in the result CSV `Actions` column and the audit JSON `Actions` list. `Executed` is `True` only when at least one step actually ran, and `RunMode` shows `Preview`, `WhatIf` or `Execute`. Evidence files are written in every mode, including `-WhatIf`.
+
+### Explicit rollback
+
+Real executions now retain a durable before/desired/observed-state journal. A failed/interrupted execution may lack the final CSV/audit, but its journal remains usable for recovery. Never edit or delete saved journals. Another CLI execution must use an input in a **new folder**; an existing journal is never overwritten.
+
+In the web UI, open an **Execute** run, select **Preview rollback**, review the per-step states and hash, then **Execute reviewed rollback**. A separate acknowledgment and `ROLLBACK <exact-tenant-id>` confirmation are required. See the [complete rollback UI guide](web/README.md#rollback-steps-and-actions).
+
+CLI equivalent (replace paths with the actual execution folder):
+
+```powershell
+.\Invoke-TeamsTpeRollback.ps1 -JournalPath .\config\Teams-TPE-Change-Journal.json -OutputPath .\output\rollback-review
+# Review Rollback-Preview.json and approve its exact hash before execution:
+Get-FileHash .\output\rollback-review\Rollback-Preview.json -Algorithm SHA256
+.\Invoke-TeamsTpeRollback.ps1 -JournalPath .\config\Teams-TPE-Change-Journal.json `
+    -PreviewPath .\output\rollback-review\Rollback-Preview.json `
+    -ExpectedPreviewHash '<approved-preview-SHA256>' -OutputPath .\output\rollback-attempt-1 -Execute -Confirm
+```
+
+Rollback restores eligible **existing-account** application/ACS associations, direct voice-routing policy assignments (including removing a new direct assignment), and simple primary phone assignments, locations and voice-enable state. It checks immutable account identity and live state before writes, works in reverse dependency order, and skips already restored state. Conflicts block earlier steps on that account; unsupported reversals remain manual. New accounts are retained. Empty prior app/ACS association clearing, multiple/alternate or previously third-party-owned numbers, Event Grid deletion, number moves/porting and D365/license/access changes are not automatically reversed.
+
+Rollback is never triggered automatically on failure. Preserve the cumulative `Teams-TPE-Rollback-Journal.json` beside the original journal. After interruption or `NeedsAttention`, resolve manual/conflicting work and create a **fresh preview and output folder** to resume. Older executions without before-state journals remain manual-only. Teams provides no atomic compare-and-swap; prevent competing changes and validate real calls after recovery. This capability is offline-tested; validate module behavior and recovery in a non-production tenant before production use.
+
+To keep state capture reliable, forward execution uses immutable account IDs and refuses number writes when the requested number belongs to another Teams target or the account has multiple/alternate assignments. Complete those changes through a separately approved workflow; earlier journaled steps may already have run.
 
 ## 6. Validate and close
 
@@ -343,7 +365,7 @@ Fix the blockers, then run a new assessment. Each run gets its own folder, so ea
 5. Download the exact saved input and obtain peer approval for its displayed SHA-256. A changed input requires a new preview. The input, log, CSV and audit are saved together under `output/migration-<timestamp>/`, including in preview/WhatIf mode.
 6. Confirm the approved change window and rollback plan before execution. No server restart is needed to move from preview to execution.
 7. Open the approved preview, select **Execute approved preview**, acknowledge the approval/readiness/rollback checks and type `EXECUTE <exact-tenant-id>`. The server rechecks the preview status, audit, input hash and approval status, then executes a new copy of that exact snapshot. Approval expiry dates are not enforced. It does not execute the current editor draft. Browser confirmation replaces per-action terminal confirmations.
-8. Review the action outcomes and evidence. Each preview can be used for execution only once, including if execution fails or is interrupted. There is no automatic retry or rollback: inspect live state before creating a new preview. **Succeeded** means the script completed, not that migration is finished.
+8. Review the action outcomes and evidence. Each preview can be used for execution only once, including if execution fails or is interrupted. There is no automatic retry or rollback on failure: inspect live state and use **Preview rollback** for separately confirmed recovery. **Succeeded** means the script completed, not that migration is finished.
 
 The script's existing scope still applies: number moves/porting, license assignment, Teams Extension access assignment, endpoint handshake, IncomingCall and PSTN/emergency tests, and D365 binding remain separate approved gates (section 6). No ACS numbers are released by this workflow.
 
